@@ -1,0 +1,696 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { ReactNode } from "react";
+import { DEFAULT_SETTINGS, MOCK_OLLAMA } from "@/data/mockData";
+import { presetToRules } from "@/data/rulePresets";
+import type { RulePreset } from "@/data/rulePresets";
+import {
+  analyzeFiles,
+  applyChanges as invokeApplyChanges,
+  checkOllamaStatus,
+  getHistory,
+  getWatchStatus,
+  loadSettings,
+  moveDuplicatesToTrash,
+  nativeAvailable,
+  onHistoryUpdated,
+  onScanProgress,
+  onWatchEvent,
+  pickDirectory,
+  saveSettings,
+  scanDirectory,
+  startWatching as invokeStartWatching,
+  stopWatching as invokeStopWatching,
+  undoBatch as invokeUndoBatch,
+} from "@/lib/tauri";
+import type {
+  AppSettings,
+  CustomRule,
+  FileAnalysisItem,
+  HistoryBatch,
+  HistoryRecord,
+  OllamaSnapshot,
+  OllamaStatus,
+  PageId,
+  ScanStatus,
+  WatchEvent,
+  WatchStatus,
+} from "@/types";
+
+interface Toast {
+  id: number;
+  message: string;
+  tone: "success" | "info";
+}
+
+interface AppStoreValue {
+  activePage: PageId;
+  setActivePage: (page: PageId) => void;
+
+  settings: AppSettings;
+  settingsReady: boolean;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+  addRule: (rule: Omit<CustomRule, "id">) => void;
+  toggleRule: (id: string) => void;
+  removeRule: (id: string) => void;
+  applyRulePreset: (preset: RulePreset) => void;
+
+  ollama: OllamaStatus;
+  isNative: boolean;
+  setActiveModel: (model: string) => void;
+  refreshOllama: () => Promise<void>;
+
+  selectedFolder: string | null;
+  setSelectedFolder: (folder: string | null) => void;
+  pickFolder: () => Promise<string | null>;
+
+  files: FileAnalysisItem[];
+  duplicateCount: number;
+  selectedIds: Set<string>;
+  selectedCount: number;
+  allSelected: boolean;
+  toggleFile: (id: string) => void;
+  toggleAll: () => void;
+  trashDuplicates: () => Promise<void>;
+
+  scanStatus: ScanStatus;
+  scanProgress: number;
+  scanStage: string;
+  /** Optional folder override lets the onboarding test-scan run immediately. */
+  startScan: (folderOverride?: string) => Promise<void>;
+
+  applyChanges: () => Promise<void>;
+  history: HistoryBatch[];
+  refreshHistory: () => Promise<void>;
+  undoBatch: (id: string) => Promise<void>;
+
+  watching: boolean;
+  watchStatus: WatchStatus;
+  watchEvents: WatchEvent[];
+  setWatching: (enabled: boolean) => Promise<void>;
+  addWatchedFolder: (path: string) => Promise<void>;
+  removeWatchedFolder: (id: string) => void;
+  toggleWatchedFolder: (id: string) => void;
+
+  toast: Toast | null;
+  dismissToast: () => void;
+}
+
+const AppStoreContext = createContext<AppStoreValue | null>(null);
+
+function toHistoryBatch(record: HistoryRecord): HistoryBatch {
+  return {
+    id: record.id,
+    createdAt: record.createdAt,
+    sourceFolder: record.sourceFolder,
+    filesChanged: record.filesChanged,
+    model: record.model,
+    status: record.status,
+    entries: record.entries.map((entry) => ({
+      id: entry.id,
+      originalName: entry.originalName,
+      originalPath: entry.originalPath,
+      suggestedName: entry.suggestedName,
+      targetFolder: entry.targetFolder,
+      category: "other",
+      confidence: 100,
+      reason: `Applied at ${entry.movedAt}`,
+      status: "applied",
+      sizeBytes: 0,
+      modifiedAt: entry.movedAt,
+      duplicateGroup: null,
+      duplicateOf: null,
+    })),
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function AppStoreProvider({ children }: { children: ReactNode }) {
+  const [activePage, setActivePage] = useState<PageId>("organize");
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [ollama, setOllama] = useState<OllamaStatus>(MOCK_OLLAMA);
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [files, setFiles] = useState<FileAnalysisItem[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [scanStatus, setScanStatus] = useState<ScanStatus>("idle");
+  const [scanProgress, setScanProgress] = useState(0);
+  const [scanStage, setScanStage] = useState("");
+  const [history, setHistory] = useState<HistoryBatch[]>([]);
+  const [watchStatus, setWatchStatus] = useState<WatchStatus>({
+    running: false,
+    folders: [],
+  });
+  const [watchEvents, setWatchEvents] = useState<WatchEvent[]>([]);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const isNative = nativeAvailable();
+
+  const notify = useCallback((message: string, tone: Toast["tone"] = "success") => {
+    setToast({ id: Date.now(), message, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timeout = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
+
+  // Hydrate settings from SQLite before any write-back can happen.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      if (isNative) {
+        try {
+          const loaded = await loadSettings();
+          if (active && loaded) {
+            setSettings({ ...DEFAULT_SETTINGS, ...loaded });
+          }
+        } catch (error) {
+          console.error("TidyLocal: settings hydration failed", error);
+        }
+      } else {
+        // Browser preview has no SQLite: remember onboarding in localStorage so
+        // the welcome modal still behaves like a real first launch.
+        try {
+          const onboarded = window.localStorage.getItem("tidylocal.onboarded");
+          if (active && onboarded === "true" && !settings.hasCompletedOnboarding) {
+            setSettings((previous) => ({ ...previous, hasCompletedOnboarding: true }));
+          }
+        } catch {
+          // Storage can be blocked in private browsing — ignore.
+        }
+      }
+      if (active) setSettingsReady(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [isNative]);
+
+  // Debounced write-back: every settings change is persisted locally.
+  useEffect(() => {
+    if (!settingsReady) return;
+    if (!isNative) {
+      try {
+        window.localStorage.setItem(
+          "tidylocal.onboarded",
+          String(settings.hasCompletedOnboarding),
+        );
+      } catch {
+        // Ignore blocked storage in browser preview.
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => void saveSettings(settings), 350);
+    return () => window.clearTimeout(timer);
+  }, [settings, settingsReady, isNative]);
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      const records = await getHistory();
+      setHistory(records.map(toHistoryBatch));
+    } catch (error) {
+      console.error("TidyLocal: could not load history", error);
+    }
+  }, []);
+
+  const refreshOllama = useCallback(async () => {
+    try {
+      const snapshot: OllamaSnapshot = await checkOllamaStatus(settings.ollamaEndpoint);
+      setOllama((previous) => ({
+        ...previous,
+        connected: snapshot.connected,
+        availableModels: snapshot.models.length > 0
+          ? snapshot.models
+          : previous.availableModels,
+        latencyMs: snapshot.latencyMs ?? undefined,
+        error: snapshot.error ?? undefined,
+        endpoint: settings.ollamaEndpoint,
+      }));
+    } catch (error) {
+      setOllama((previous) => ({
+        ...previous,
+        connected: false,
+        error: errorMessage(error),
+      }));
+    }
+  }, [settings.ollamaEndpoint]);
+
+  useEffect(() => {
+    void refreshHistory();
+    void refreshOllama();
+  }, [refreshHistory, refreshOllama]);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((previous) => ({ ...previous, ...patch }));
+  }, []);
+
+  const addRule = useCallback(
+    (rule: Omit<CustomRule, "id">) => {
+      setSettings((previous) => ({
+        ...previous,
+        customRules: [...previous.customRules, { ...rule, id: `rule-${Date.now()}` }],
+      }));
+      notify("Rule added to your local configuration.");
+    },
+    [notify],
+  );
+
+  const toggleRule = useCallback((id: string) => {
+    setSettings((previous) => ({
+      ...previous,
+      customRules: previous.customRules.map((rule) =>
+        rule.id === id ? { ...rule, enabled: !rule.enabled } : rule,
+      ),
+    }));
+  }, []);
+
+  const removeRule = useCallback((id: string) => {
+    setSettings((previous) => ({
+      ...previous,
+      customRules: previous.customRules.filter((rule) => rule.id !== id),
+    }));
+  }, []);
+
+  const applyRulePreset = useCallback(
+    (preset: RulePreset) => {
+      setSettings((previous) => ({
+        ...previous,
+        customRules: presetToRules(preset),
+      }));
+      notify(`${preset.name} preset loaded — ${preset.rules.length} rules ready.`);
+    },
+    [notify],
+  );
+
+  const pickFolder = useCallback(async () => {
+    const picked = await pickDirectory();
+    if (picked) {
+      setSelectedFolder(picked);
+      setActivePage("organize");
+      return picked;
+    }
+    if (!isNative) {
+      const sample = "sample/Downloads";
+      setSelectedFolder(sample);
+      setActivePage("organize");
+      notify("Browser preview — using a sample folder.", "info");
+      return sample;
+    }
+    return null;
+  }, [isNative, notify]);
+
+  const setActiveModel = useCallback((model: string) => {
+    setOllama((previous) => ({ ...previous, activeModel: model }));
+    setSettings((previous) => ({ ...previous, defaultModel: model }));
+  }, []);
+
+  const toggleFile = useCallback((id: string) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const allSelected = files.length > 0 && selectedIds.size === files.length;
+
+  const toggleAll = useCallback(() => {
+    setSelectedIds(allSelected ? new Set() : new Set(files.map((file) => file.id)));
+  }, [allSelected, files]);
+
+  const duplicateCount = files.filter((file) => file.duplicateOf).length;
+
+  const trashDuplicates = useCallback(async () => {
+    const copies = files.filter((file) => file.duplicateOf);
+    if (copies.length === 0) return;
+    const paths = copies.map((file) => file.originalPath);
+    const ids = new Set(copies.map((file) => file.id));
+    try {
+      const result = await moveDuplicatesToTrash(paths);
+      setFiles((previous) => previous.filter((file) => !ids.has(file.id)));
+      setSelectedIds((previous) => new Set([...previous].filter((id) => !ids.has(id))));
+      notify(
+        `${result.moved} duplicate${result.moved === 1 ? "" : "s"} moved to Trash${
+          result.skipped > 0 ? `, ${result.skipped} skipped` : ""
+        }.`,
+      );
+    } catch (error) {
+      notify(`Could not move duplicates to Trash: ${errorMessage(error)}`, "info");
+    }
+  }, [files, notify]);
+
+  /** Real pipeline: native scan → Rust content extraction → tiered analysis. */
+  const startScan = useCallback(async (folderOverride?: string) => {
+    const target = folderOverride ?? selectedFolder;
+    if (isNative && !target) {
+      notify("Choose a folder before scanning.", "info");
+      return;
+    }
+
+    setScanStatus("scanning");
+    setScanProgress(4);
+    setScanStage("Reading directory structure");
+    setFiles([]);
+    setSelectedIds(new Set());
+
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await onScanProgress((event) => {
+        setScanProgress(event.progress);
+        setScanStage(event.stage);
+      });
+
+      const usesVision = /moon|llava|vision/i.test(ollama.activeModel);
+      const scanned = await scanDirectory(target ?? "sample", {
+        recursive: settings.recursiveScan,
+        extractContent: true,
+        includeThumbnails: usesVision && settings.analysisMode === "ollama",
+      });
+
+      setScanProgress(70);
+      setScanStage(`Analyzing with ${settings.analysisMode} mode`);
+      const suggestions = await analyzeFiles(scanned, {
+        mode: settings.analysisMode,
+        model: settings.analysisMode === "cloud" ? settings.cloudModel : ollama.activeModel,
+        ollamaEndpoint: settings.ollamaEndpoint,
+        cloudEndpoint: settings.cloudEndpoint,
+        cloudApiKey: settings.cloudApiKey,
+        cloudModel: settings.cloudModel,
+        customRules: settings.customRules,
+      });
+
+      const items: FileAnalysisItem[] = suggestions.map((suggestion) => ({
+        id: suggestion.id,
+        originalName: suggestion.originalName,
+        originalPath: suggestion.originalPath,
+        suggestedName: suggestion.suggestedName,
+        targetFolder: suggestion.targetFolder,
+        category: suggestion.category,
+        confidence: suggestion.confidence,
+        reason: suggestion.reason,
+        status: "pending",
+        sizeBytes: suggestion.sizeBytes,
+        modifiedAt: suggestion.modifiedAt,
+        duplicateGroup: suggestion.duplicateGroup ?? null,
+        duplicateOf: suggestion.duplicateOf ?? null,
+      }));
+
+      setFiles(items);
+      setSelectedIds(new Set(items.map((item) => item.id)));
+      setScanProgress(100);
+      setScanStage("Preview ready");
+      setScanStatus("complete");
+      notify(
+        `${items.length} suggestions ready to review${
+          items.some((item) => item.duplicateOf)
+            ? ` · ${items.filter((item) => item.duplicateOf).length} duplicate(s) found`
+            : ""
+        }.`,
+      );
+    } catch (error) {
+      setScanStatus("complete");
+      setScanProgress(0);
+      notify(`Scan failed: ${errorMessage(error)}`, "info");
+    } finally {
+      unlisten?.();
+    }
+  }, [isNative, selectedFolder, settings, ollama.activeModel, notify]);
+
+  const applyChanges = useCallback(async () => {
+    const chosen = files.filter((file) => selectedIds.has(file.id));
+    if (chosen.length === 0) return;
+
+    const batchId = `batch-${Date.now()}`;
+    const model =
+      settings.analysisMode === "cloud" ? settings.cloudModel : ollama.activeModel;
+
+    try {
+      const result = await invokeApplyChanges(
+        batchId,
+        chosen.map((file) => ({
+          originalPath: file.originalPath,
+          suggestedName: file.suggestedName,
+          targetFolder: file.targetFolder,
+        })),
+        model,
+      );
+
+      setFiles((previous) =>
+        previous.map((file) =>
+          selectedIds.has(file.id) ? { ...file, status: "applied" } : file,
+        ),
+      );
+      setSelectedIds(new Set());
+      await refreshHistory();
+      notify(
+        `${result.filesChanged} files organized${
+          result.skipped > 0 ? `, ${result.skipped} skipped` : ""
+        }. Undo is available in History.`,
+      );
+    } catch (error) {
+      notify(`Apply failed: ${errorMessage(error)}`, "info");
+    }
+  }, [files, selectedIds, settings.analysisMode, ollama.activeModel, refreshHistory, notify]);
+
+  const undoBatch = useCallback(
+    async (id: string) => {
+      try {
+        const result = await invokeUndoBatch(id);
+        await refreshHistory();
+        notify(
+          `Restored ${result.filesRestored} files and removed ${result.foldersRemoved} empty folders.`,
+          "info",
+        );
+      } catch (error) {
+        notify(`Undo failed: ${errorMessage(error)}`, "info");
+      }
+    },
+    [refreshHistory, notify],
+  );
+
+  // ----- Watch mode -------------------------------------------------------
+
+  const startWatching = useCallback(
+    async (silent = false) => {
+      try {
+        const status = await invokeStartWatching(settings);
+        setWatchStatus(status);
+        if (!silent) notify("Watch mode is active.");
+      } catch (error) {
+        setWatchStatus((previous) => ({ ...previous, running: false }));
+        if (!silent) notify(`Could not start watch mode: ${errorMessage(error)}`, "info");
+      }
+    },
+    [settings, notify],
+  );
+
+  const stopWatching = useCallback(
+    async (silent = false) => {
+      try {
+        const status = await invokeStopWatching();
+        setWatchStatus(status);
+        if (!silent) notify("Watch mode paused.");
+      } catch (error) {
+        if (!silent) notify(`Could not pause watch mode: ${errorMessage(error)}`, "info");
+      }
+    },
+    [notify],
+  );
+
+  // Keep the latest callbacks without making the sync effect restart on every
+  // settings keystroke or whenever watchStatus changes.
+  const startWatchingRef = useRef(startWatching);
+  const stopWatchingRef = useRef(stopWatching);
+  startWatchingRef.current = startWatching;
+  stopWatchingRef.current = stopWatching;
+
+  useEffect(() => {
+    if (!settingsReady || !isNative) return;
+    const enabled = settings.autoStartWatch && settings.watchedFolders.some((f) => f.enabled);
+    const timer = window.setTimeout(() => {
+      if (enabled) void startWatchingRef.current(true);
+      else void stopWatchingRef.current(true);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [settings, settingsReady, isNative]);
+
+  useEffect(() => {
+    if (!settingsReady || !isNative) return;
+    void getWatchStatus().then(setWatchStatus).catch(() => undefined);
+  }, [settingsReady, isNative]);
+
+  useEffect(() => {
+    let active = true;
+    let unlistenEvent: (() => void) | undefined;
+    let unlistenHistory: (() => void) | undefined;
+    void Promise.all([
+      onWatchEvent((event) => {
+        if (!active) return;
+        setWatchEvents((previous) => [event, ...previous].slice(0, 40));
+        if (event.kind === "moved") {
+          void refreshHistory();
+          notify(`${event.file} → ${event.message}`, "success");
+        }
+      }),
+      onHistoryUpdated(() => {
+        if (active) void refreshHistory();
+      }),
+    ]).then(([eventUnlisten, historyUnlisten]) => {
+      unlistenEvent = eventUnlisten;
+      unlistenHistory = historyUnlisten;
+    });
+    return () => {
+      active = false;
+      void unlistenEvent?.();
+      void unlistenHistory?.();
+    };
+  }, [notify, refreshHistory]);
+
+  const setWatching = useCallback(
+    async (enabled: boolean) => {
+      updateSettings({ autoStartWatch: enabled });
+      // The sync effect above performs the actual IPC call after the debounce.
+      // Apply immediately as well so the UI does not feel laggy.
+      if (enabled) await startWatching();
+      else await stopWatching();
+    },
+    [updateSettings, startWatching, stopWatching],
+  );
+
+  const addWatchedFolder = useCallback(
+    async (path: string) => {
+      if (settings.watchedFolders.some((folder) => folder.path === path)) {
+        notify("That folder is already being watched.", "info");
+        return;
+      }
+      updateSettings({
+        watchedFolders: [
+          ...settings.watchedFolders,
+          { id: `w-${Date.now()}`, path, enabled: true },
+        ],
+      });
+      notify("Folder added to your watch list.");
+    },
+    [settings.watchedFolders, updateSettings, notify],
+  );
+
+  const removeWatchedFolder = useCallback(
+    (id: string) => {
+      updateSettings({
+        watchedFolders: settings.watchedFolders.filter((folder) => folder.id !== id),
+      });
+    },
+    [settings.watchedFolders, updateSettings],
+  );
+
+  const toggleWatchedFolder = useCallback(
+    (id: string) => {
+      updateSettings({
+        watchedFolders: settings.watchedFolders.map((folder) =>
+          folder.id === id ? { ...folder, enabled: !folder.enabled } : folder,
+        ),
+      });
+    },
+    [settings.watchedFolders, updateSettings],
+  );
+
+  const value = useMemo<AppStoreValue>(
+    () => ({
+      activePage,
+      setActivePage,
+      settings,
+      settingsReady,
+      updateSettings,
+      addRule,
+      toggleRule,
+      removeRule,
+      applyRulePreset,
+      ollama,
+      isNative,
+      setActiveModel,
+      refreshOllama,
+      selectedFolder,
+      setSelectedFolder,
+      pickFolder,
+      files,
+      duplicateCount,
+      selectedIds,
+      selectedCount: selectedIds.size,
+      allSelected,
+      toggleFile,
+      toggleAll,
+      trashDuplicates,
+      scanStatus,
+      scanProgress,
+      scanStage,
+      startScan,
+      applyChanges,
+      history,
+      refreshHistory,
+      undoBatch,
+      watching: settings.autoStartWatch,
+      watchStatus,
+      watchEvents,
+      setWatching,
+      addWatchedFolder,
+      removeWatchedFolder,
+      toggleWatchedFolder,
+      toast,
+      dismissToast: () => setToast(null),
+    }),
+    [
+      activePage,
+      settings,
+      settingsReady,
+      applyRulePreset,
+      ollama,
+      isNative,
+      setActiveModel,
+      refreshOllama,
+      selectedFolder,
+      pickFolder,
+      files,
+      duplicateCount,
+      selectedIds,
+      allSelected,
+      toggleFile,
+      toggleAll,
+      trashDuplicates,
+      scanStatus,
+      scanProgress,
+      scanStage,
+      startScan,
+      applyChanges,
+      history,
+      refreshHistory,
+      undoBatch,
+      watchStatus,
+      watchEvents,
+      setWatching,
+      addWatchedFolder,
+      removeWatchedFolder,
+      toggleWatchedFolder,
+      toast,
+    ],
+  );
+
+  return <AppStoreContext.Provider value={value}>{children}</AppStoreContext.Provider>;
+}
+
+export function useApp(): AppStoreValue {
+  const context = useContext(AppStoreContext);
+  if (!context) throw new Error("useApp must be used inside <AppStoreProvider>");
+  return context;
+}

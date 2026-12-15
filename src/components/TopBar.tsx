@@ -1,0 +1,169 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  Search,
+  ShieldCheck,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { useApp } from "@/store/AppStore";
+import type { PageId } from "@/types";
+
+const PAGE_META: Record<PageId, { title: string; subtitle: string }> = {
+  organize: { title: "Organize", subtitle: "Scan, preview and tidy a folder" },
+  watch: { title: "Watch Mode", subtitle: "Let TidyLocal watch folders for you" },
+  history: { title: "History & Undo", subtitle: "Every change is reversible" },
+  settings: { title: "Settings", subtitle: "Models, endpoints and custom rules" },
+};
+
+export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
+  const { activePage, ollama, setActiveModel, refreshOllama, isNative } = useApp();
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [modelMenuOpen]);
+
+  const meta = PAGE_META[activePage];
+
+  return (
+    <header className="flex h-16 shrink-0 items-center justify-between border-b border-line-soft px-7">
+      <div className="tl-enter" key={activePage}>
+        <div className="flex items-center gap-2 text-[10px] font-medium text-ink-3">
+          <span>TidyLocal</span>
+          <span className="text-ink-3/50">/</span>
+          <span>{meta.title}</span>
+        </div>
+        <h1 className="mt-0.5 text-[15px] font-semibold tracking-[-0.02em] text-ink">
+          {meta.title}
+        </h1>
+      </div>
+
+      <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={onOpenPalette}
+          title="Open command palette (Ctrl+K / Cmd+K)"
+          aria-label="Open command palette"
+          className="tl-control flex h-9 items-center gap-2 px-2.5 text-[11.5px] text-ink-3 transition-colors hover:text-ink-2"
+        >
+          <Search size={14} />
+          <span className="hidden sm:inline">Search commands</span>
+          <kbd className="hidden rounded border border-line bg-surface-3 px-1 font-mono text-[10px] sm:inline">
+            ⌘K
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void refreshOllama()}
+          title={ollama.error ?? "Click to re-check the Ollama connection"}
+          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition-colors ${
+            ollama.connected
+              ? "border-good/20 bg-good-dim/60 hover:bg-good-dim"
+              : "border-bad/20 bg-bad-dim/60 hover:bg-bad-dim"
+          }`}
+        >
+          {ollama.connected ? (
+            <Wifi size={13} className="text-good" />
+          ) : (
+            <WifiOff size={13} className="text-bad" />
+          )}
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              ollama.connected ? "bg-good tl-breathe" : "bg-bad"
+            }`}
+          />
+          <span
+            className={`text-[12px] font-medium ${
+              ollama.connected ? "text-good" : "text-bad"
+            }`}
+          >
+            {ollama.connected ? "Ollama Connected" : "Ollama Offline"}
+          </span>
+          {ollama.connected && ollama.latencyMs != null && (
+            <span className="text-[10px] text-good/70">{ollama.latencyMs}ms</span>
+          )}
+        </button>
+
+        <div className="h-5 w-px bg-line" />
+
+        <div className="relative" ref={menuRef}>
+          <button
+            type="button"
+            onClick={() => setModelMenuOpen((open) => !open)}
+            aria-expanded={modelMenuOpen}
+            aria-haspopup="listbox"
+            className="tl-control flex h-9 min-w-[148px] items-center justify-between gap-2 px-3 text-[12px] font-medium text-ink"
+          >
+            <span className="flex items-center gap-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-brand-2" />
+              {ollama.activeModel}
+            </span>
+            <ChevronDown
+              size={14}
+              className={`text-ink-3 transition-transform duration-200 ${
+                modelMenuOpen ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          {modelMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="Select Ollama model"
+              className="tl-pop absolute right-0 top-11 z-40 w-[188px] rounded-xl border border-line bg-surface-2 p-1.5 shadow-[0_20px_50px_-14px_rgba(0,0,0,0.85)]"
+            >
+              <p className="px-2.5 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-3">
+                Local models
+              </p>
+              {ollama.availableModels.map((model) => {
+                const active = model === ollama.activeModel;
+                return (
+                  <button
+                    key={model}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => {
+                      setActiveModel(model);
+                      setModelMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors ${
+                      active
+                        ? "bg-brand-dim text-brand-2"
+                        : "text-ink-2 hover:bg-surface-3 hover:text-ink"
+                    }`}
+                  >
+                    {model}
+                    {active && <Check size={14} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div
+          className="grid h-9 w-9 place-items-center rounded-lg border border-line bg-surface-2 text-good"
+          title={
+            isNative
+              ? "Native mode — real files, local SQLite history"
+              : "Browser preview — sample data, no file operations"
+          }
+        >
+          <ShieldCheck size={16} />
+        </div>
+      </div>
+    </header>
+  );
+}

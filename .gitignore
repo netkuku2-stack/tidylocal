@@ -1,0 +1,37 @@
+# Dependencies & build output
+node_modules
+dist
+*.tsbuildinfo
+*.local
+
+# Tauri / Rust
+src-tauri/target
+src-tauri/gen
+
+# Generated demo sandbox (recreate with scripts/create_demo_folder.py)
+demo-sandbox/
+
+# Captured walkthrough frames (recreate with scripts/capture_screenshots.mjs)
+.demo-frames/
+
+# Local SQLite history / settings databases and logs
+*.db
+*.db-journal
+*.db-wal
+*.sqlite
+*.log
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# WorkBuddy local workspace data
+.workbuddy/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

@@ -1,0 +1,246 @@
+//! Shared IPC data contracts. Every public field is camelCase in JSON so the
+//! TypeScript wrappers in `src/lib/tauri.ts` can use them without translation.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMeta {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub extension: String,
+    /// RFC 3339 timestamp.
+    pub modified_at: String,
+    /// pdf | image | document | archive | code | other
+    pub category_hint: String,
+    pub content_preview: Option<String>,
+    pub thumbnail_base64: Option<String>,
+    /// SHA-256 shared by byte-identical files in the same scan.
+    pub duplicate_group: Option<String>,
+    /// Path of the kept original when this file is a duplicate copy.
+    pub duplicate_of: Option<String>,
+    /// Raw EXIF DateTimeOriginal (`YYYY:MM:DD HH:MM:SS`) when present.
+    pub exif_date: Option<String>,
+    /// EXIF camera make/model when present.
+    pub exif_camera: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanOptions {
+    pub recursive: Option<bool>,
+    pub extract_content: Option<bool>,
+    pub include_thumbnails: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(rename = "match")]
+    pub match_pattern: String,
+    pub destination: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisOptions {
+    /// rules | ollama | cloud
+    pub mode: String,
+    pub model: String,
+    pub ollama_endpoint: String,
+    pub cloud_endpoint: String,
+    pub cloud_api_key: String,
+    pub cloud_model: String,
+    pub custom_rules: Vec<AnalysisRule>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Suggestion {
+    pub id: String,
+    pub original_name: String,
+    pub original_path: String,
+    pub suggested_name: String,
+    pub target_folder: String,
+    pub category: String,
+    pub confidence: u8,
+    pub reason: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub duplicate_group: Option<String>,
+    pub duplicate_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyChange {
+    pub original_path: String,
+    pub suggested_name: String,
+    pub target_folder: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyResult {
+    pub batch_id: String,
+    pub files_changed: usize,
+    pub skipped: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoResult {
+    pub batch_id: String,
+    pub files_restored: usize,
+    pub folders_removed: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: String,
+    pub original_name: String,
+    pub original_path: String,
+    pub new_path: String,
+    pub suggested_name: String,
+    pub target_folder: String,
+    pub moved_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRecord {
+    pub id: String,
+    pub created_at: String,
+    pub source_folder: String,
+    pub model: String,
+    pub files_changed: i64,
+    pub status: String,
+    pub entries: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaSnapshot {
+    pub connected: bool,
+    pub models: Vec<String>,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressEvent {
+    pub progress: u32,
+    pub stage: String,
+}
+
+/// One folder the background watcher should observe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedFolder {
+    pub id: String,
+    pub path: String,
+    pub enabled: bool,
+}
+
+/// Mirrors the TypeScript `AppSettings` interface exactly. Stored as one JSON
+/// row in the SQLite `settings` table so every setting survives a restart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettingsSnapshot {
+    pub ollama_endpoint: String,
+    pub default_model: String,
+    pub analysis_mode: String,
+    pub cloud_endpoint: String,
+    pub cloud_api_key: String,
+    pub cloud_model: String,
+    pub recursive_scan: bool,
+    pub dry_run_by_default: bool,
+    pub auto_start_watch: bool,
+    pub theme: String,
+    pub custom_rules: Vec<AnalysisRule>,
+    pub watched_folders: Vec<WatchedFolder>,
+    pub minimize_to_tray: bool,
+    pub watch_auto_apply: bool,
+    /// The first-run welcome modal is shown until this is true.
+    pub has_completed_onboarding: bool,
+}
+
+impl Default for AppSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            ollama_endpoint: "http://127.0.0.1:11434".into(),
+            default_model: "llama3.2".into(),
+            analysis_mode: "rules".into(),
+            cloud_endpoint: "https://api.openai.com/v1".into(),
+            cloud_api_key: String::new(),
+            cloud_model: "gpt-4o-mini".into(),
+            recursive_scan: false,
+            dry_run_by_default: true,
+            auto_start_watch: false,
+            theme: "dark".into(),
+            custom_rules: Vec::new(),
+            watched_folders: Vec::new(),
+            minimize_to_tray: true,
+            watch_auto_apply: true,
+            has_completed_onboarding: false,
+        }
+    }
+}
+
+impl AppSettingsSnapshot {
+    /// Model actually used by analysis (cloud mode has its own model field).
+    pub fn effective_model(&self) -> String {
+        if self.analysis_mode == "cloud" {
+            self.cloud_model.clone()
+        } else {
+            self.default_model.clone()
+        }
+    }
+
+    pub fn analysis_options(&self) -> AnalysisOptions {
+        AnalysisOptions {
+            mode: self.analysis_mode.clone(),
+            model: self.effective_model(),
+            ollama_endpoint: self.ollama_endpoint.clone(),
+            cloud_endpoint: self.cloud_endpoint.clone(),
+            cloud_api_key: self.cloud_api_key.clone(),
+            cloud_model: self.cloud_model.clone(),
+            custom_rules: self.custom_rules.clone(),
+        }
+    }
+}
+
+/// Emitted on `tidylocal://watch-event` for the live activity feed.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchEvent {
+    pub id: String,
+    /// detected | moved | suggested | skipped | error | started | stopped
+    pub kind: String,
+    pub folder: String,
+    pub file: String,
+    pub message: String,
+    pub batch_id: Option<String>,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchStatus {
+    pub running: bool,
+    pub folders: Vec<WatchedFolder>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashResult {
+    pub moved: usize,
+    pub skipped: usize,
+}
