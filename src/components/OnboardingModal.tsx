@@ -86,7 +86,7 @@ export function OnboardingModal() {
       }
       if (!folder) return;
     } else {
-      folder = "sample/Downloads";
+      folder = "C:\\Users\\Avery\\Downloads\\Messy_Downloads";
     }
     setSelectedFolder(folder);
     setActivePage("organize");

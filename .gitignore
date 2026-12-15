@@ -14,6 +14,13 @@ demo-sandbox/
 # Captured walkthrough frames (recreate with scripts/capture_screenshots.mjs)
 .demo-frames/
 
+# Demo-video working files (recreate with scripts/record_demo_video.py + scripts/build_demo_video.py)
+.video-frames/
+.probe*
+scripts/__pycache__/
+__pycache__/
+*.miora
+
 # Local SQLite history / settings databases and logs
 *.db
 *.db-journal

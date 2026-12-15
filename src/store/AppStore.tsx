@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
-import { DEFAULT_SETTINGS, MOCK_OLLAMA } from "@/data/mockData";
+import { DEFAULT_SETTINGS, MOCK_OLLAMA, MOCK_WATCH_EVENTS } from "@/data/mockData";
 import { presetToRules } from "@/data/rulePresets";
 import type { RulePreset } from "@/data/rulePresets";
 import {
@@ -301,7 +301,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return picked;
     }
     if (!isNative) {
-      const sample = "sample/Downloads";
+      const sample = "C:\\Users\\Avery\\Downloads\\Messy_Downloads";
       setSelectedFolder(sample);
       setActivePage("organize");
       notify("Browser preview — using a sample folder.", "info");
@@ -557,6 +557,25 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       void unlistenHistory?.();
     };
   }, [notify, refreshHistory]);
+
+  // Browser preview has no Rust watcher: replay sample activity so Watch Mode
+  // stays explorable in `npm run dev`. The packaged app emits real events.
+  useEffect(() => {
+    if (isNative || !settings.autoStartWatch) return;
+    const timers = MOCK_WATCH_EVENTS.map((event, index) =>
+      window.setTimeout(() => {
+        setWatchEvents((previous) => [
+          {
+            ...event,
+            id: `preview-event-${Date.now()}-${index}`,
+            timestamp: new Date().toISOString(),
+          },
+          ...previous,
+        ]);
+      }, 1400 + index * 1600),
+    );
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [isNative, settings.autoStartWatch]);
 
   const setWatching = useCallback(
     async (enabled: boolean) => {

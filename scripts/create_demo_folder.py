@@ -4,7 +4,7 @@ Usage:
     python3 scripts/create_demo_folder.py            # (re)create demo-sandbox/Messy_Downloads
     python3 scripts/create_demo_folder.py --keep     # keep existing folder, overwrite files
 
-Contents (16 files, ~1.5 MB):
+Contents (17 files, ~1.5 MB):
     scan_0042.pdf                    invoice text (Finance)
     receipt_2026-02-18.pdf           receipt text (Finance)
     report.pdf                       quarterly report text
@@ -13,6 +13,7 @@ Contents (16 files, ~1.5 MB):
     resume_final_v3.docx             resume (Career)
     IMG_20260315_1420.jpg            EXIF: 2026-03-15 14:20, Canon EOS R6
     IMG_20260402_0912.jpg            EXIF: 2026-04-02 09:12, iPhone 15 Pro
+    IMG_4821.jpg                     EXIF: 2026-03-21 16:05, Canon EOS R6 (camera-roll name)
     screenshot_2026-05-11_at_10.42.15.png   dark UI screenshot
     expenses_2026.csv                expense export
     notes_meeting.txt                1:1 notes
@@ -441,6 +442,14 @@ def create_all(target: Path) -> list[Path]:
         seed=77,
     )
     created.append(target / "IMG_20260402_0912.jpg")
+    save_exif_jpeg(
+        target / "IMG_4821.jpg",
+        model="Canon EOS R6",
+        dt_original="2026:03:21 16:05:00",
+        palette=(112, 168, 128),
+        seed=99,
+    )
+    created.append(target / "IMG_4821.jpg")
 
     # 8. Screenshot PNG
     make_screenshot(target / "screenshot_2026-05-11_at_10.42.15.png")
@@ -538,7 +547,7 @@ def main() -> None:
     print(f"Total: {total / 1024:.1f} KB")
 
     # Verify EXIF survives a round-trip through Pillow and report duplicate hashes.
-    for name in ("IMG_20260315_1420.jpg", "IMG_20260402_0912.jpg"):
+    for name in ("IMG_20260315_1420.jpg", "IMG_20260402_0912.jpg", "IMG_4821.jpg"):
         with Image.open(TARGET / name) as image:
             exif = image.getexif()
             exif_ifd = exif.get_ifd(0x8769)
@@ -562,13 +571,13 @@ def main() -> None:
         "## What's inside\n\n"
         "- **Invoices / receipts** (`scan_0042.pdf`, `receipt_2026-02-18.pdf`) — real text PDFs.\n"
         "- **Duplicate pair** (`report.pdf`, `report (1).pdf`) — byte-identical, flagged by SHA-256.\n"
-        "- **EXIF photos** (`IMG_20260315_1420.jpg`, `IMG_20260402_0912.jpg`) — real EXIF tags\n"
+        "- **EXIF photos** (`IMG_20260315_1420.jpg`, `IMG_20260402_0912.jpg`, `IMG_4821.jpg`) — real EXIF tags\n"
         "  (`DateTimeOriginal`, camera `Model`) for zero-AI `Photos/YYYY/YYYY-MM/` sorting.\n"
         "- **Office docs** (`contract_draft_final_v2.docx`, `resume_final_v3.docx`) — valid OOXML zips.\n"
         "- **Misc** — screenshot PNG, CSV, notes, markdown lecture notes, JSON config, ZIP backup.\n"
         "- **`setup_installer.exe`** — a harmless text placeholder, *not* a real executable.\n"
         "- **`ubuntu-24.04.iso.crdownload`** — partial download that Watch Mode ignores.\n\n"
-        "Reset the folder before every demo run so the file count stays at 16.\n",
+        "Reset the folder before every demo run so the file count stays at 17.\n",
         encoding="utf-8",
     )
 

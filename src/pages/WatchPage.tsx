@@ -44,11 +44,18 @@ export function WatchPage() {
 
   const folders = settings.watchedFolders;
   const activeCount = folders.filter((folder) => folder.enabled).length;
-  const running = isNative && watchStatus.running;
+  const running = watchStatus.running;
 
   const addFolder = async () => {
     const picked = await pickDirectory();
-    if (picked) await addWatchedFolder(picked);
+    if (picked) {
+      await addWatchedFolder(picked);
+      return;
+    }
+    // Browser preview: use the sample Downloads folder from demo mode.
+    if (!isNative) {
+      await addWatchedFolder("C:\\Users\\Avery\\Downloads\\Messy_Downloads");
+    }
   };
 
   return (

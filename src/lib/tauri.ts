@@ -30,6 +30,16 @@ import type {
  * Rust parameters automatically.
  */
 
+/** Browser-preview state so apply/undo and watch status stay coherent in `npm run dev`. */
+let mockHistoryStore: HistoryRecord[] | null = null;
+let mockEntrySequence = 0;
+let mockWatching = false;
+
+function previewHistory(): HistoryRecord[] {
+  if (!mockHistoryStore) mockHistoryStore = mockHistoryRecords();
+  return mockHistoryStore;
+}
+
 export function nativeAvailable(): boolean {
   return isTauri();
 }
@@ -143,6 +153,28 @@ export async function applyChanges(
   model: string,
 ): Promise<ApplyResult> {
   if (!isTauri()) {
+    const now = new Date().toISOString();
+    mockEntrySequence += 1;
+    const entries = changes.map((change, index) => ({
+      id: `mock-entry-${mockEntrySequence}-${index}`,
+      originalName: change.originalPath.split(/[\\/]/).pop() ?? change.suggestedName,
+      originalPath: change.originalPath,
+      newPath: `${change.targetFolder}/${change.suggestedName}`,
+      suggestedName: change.suggestedName,
+      targetFolder: change.targetFolder,
+      movedAt: now,
+    }));
+    const sourceFolder =
+      changes[0]?.originalPath.replace(/[\\/][^\\/]+$/, "") ?? "sample/Downloads";
+    previewHistory().unshift({
+      id: batchId,
+      createdAt: now,
+      sourceFolder,
+      model,
+      filesChanged: entries.length,
+      status: "applied",
+      entries,
+    });
     return { batchId, filesChanged: changes.length, skipped: 0 };
   }
   return invoke<ApplyResult>("apply_changes", {
@@ -154,7 +186,17 @@ export async function applyChanges(
 
 export async function undoBatch(batchId: string): Promise<UndoResult> {
   if (!isTauri()) {
-    return { batchId, filesRestored: 0, foldersRemoved: 0 };
+    const batch = previewHistory().find((record) => record.id === batchId);
+    if (!batch || batch.status === "rolled-back") {
+      return { batchId, filesRestored: 0, foldersRemoved: 0 };
+    }
+    batch.status = "rolled-back";
+    const folders = new Set(batch.entries.map((entry) => entry.targetFolder));
+    return {
+      batchId,
+      filesRestored: batch.entries.length,
+      foldersRemoved: folders.size,
+    };
   }
   return invoke<UndoResult>("undo_batch", { batchId });
 }
@@ -180,7 +222,7 @@ function mockHistoryRecords(): HistoryRecord[] {
 }
 
 export async function getHistory(): Promise<HistoryRecord[]> {
-  if (!isTauri()) return mockHistoryRecords();
+  if (!isTauri()) return previewHistory();
   return invoke<HistoryRecord[]>("get_history");
 }
 
@@ -222,17 +264,23 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
 }
 
 export async function startWatching(settings: AppSettings): Promise<WatchStatus> {
-  if (!isTauri()) return { running: false, folders: settings.watchedFolders };
+  if (!isTauri()) {
+    mockWatching = true;
+    return { running: true, folders: settings.watchedFolders };
+  }
   return invoke<WatchStatus>("start_watch", { settings });
 }
 
 export async function stopWatching(): Promise<WatchStatus> {
-  if (!isTauri()) return { running: false, folders: [] };
+  if (!isTauri()) {
+    mockWatching = false;
+    return { running: false, folders: [] };
+  }
   return invoke<WatchStatus>("stop_watch");
 }
 
 export async function getWatchStatus(): Promise<WatchStatus> {
-  if (!isTauri()) return { running: false, folders: [] };
+  if (!isTauri()) return { running: mockWatching, folders: [] };
   return invoke<WatchStatus>("get_watch_status");
 }
 

@@ -219,7 +219,7 @@ async function main() {
 
     await clickText("Test-scan Downloads");
     await waitFor(
-      `document.body.innerText.includes("invoice-final-FINAL-v3.pdf") && document.querySelectorAll('input[type="checkbox"]').length > 0`,
+      `document.body.innerText.includes("scan_0042.pdf") && document.querySelectorAll('input[type="checkbox"]').length > 0`,
       "mock scan results",
     );
     await sleep(600);
@@ -272,7 +272,7 @@ async function main() {
     await screenshot(path.join(FRAMES, "02-health-check.jpg"), "jpeg");
 
     await clickText("Test-scan Downloads");
-    await waitFor(`document.body.innerText.includes("invoice-final-FINAL-v3.pdf")`, "table (gif)");
+    await waitFor(`document.body.innerText.includes("scan_0042.pdf")`, "table (gif)");
     await sleep(700);
     await screenshot(path.join(FRAMES, "03-organize-table.jpg"), "jpeg");
 

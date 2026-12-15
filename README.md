@@ -25,6 +25,36 @@
 
 ---
 
+## ▶️ Watch the 2-minute launch demo
+
+<p align="center">
+  <a href="assets/tidylocal-demo-2min.mp4" title="Play the TidyLocal 2-minute launch demo (1080p, with sound)">
+    <img src="assets/tidylocal-demo-2min-poster.jpg" alt="TidyLocal 2-minute launch demo — click to play the 1080p video" width="92%">
+  </a>
+</p>
+
+<p align="center">
+  <a href="assets/tidylocal-demo-2min.mp4"><strong>▶ Play <code>assets/tidylocal-demo-2min.mp4</code></strong></a>
+  &nbsp;·&nbsp; 1080p / 30 fps / 2:00 / with ambient soundtrack
+</p>
+
+A complete, scripted walkthrough of the real app (recorded from the UI, then composited with motion-graphics overlays and an original lo-fi bed):
+
+| Time | Chapter | What you see |
+| --- | --- | --- |
+| 0:00 – 0:05 | **Hook** | A chaotic 42-item Downloads folder snaps into clean, EXIF-dated folders — *"Stop wasting hours sorting messy folders. Meet TidyLocal."* |
+| 0:05 – 0:20 | **Onboarding & privacy** | First-run tour and health check: **100% Local-First · Zero Cloud Uploads · <21 MB Rust binary**. |
+| 0:20 – 0:45 | **Organize workspace** | Scan `Messy_Downloads` → review AI-renamed PDFs/DOCX, duplicate flags and zero-AI EXIF sorting into `Photos/2026/2026-03/`. |
+| 0:45 – 1:00 | **Folder tree & duplicates** | Toggle **Folder Tree View** for the exact "after" structure, then send byte-identical copies to the Trash. |
+| 1:00 – 1:15 | **Apply & one-click undo** | Apply the batch, then roll it back from History in a single click. |
+| 1:15 – 1:30 | **Watch Mode & command palette** | Live automation feed plus `Ctrl+K` / `Cmd+K` keyboard control. |
+| 1:30 – 1:45 | **3-tier engine & MCP server** | Rules, Ollama or Cloud API — plus `tidylocal --mcp` exposing two tools over stdio. |
+| 1:45 – 2:00 | **Outro & CTA** | Free & open-source (MIT) · star on GitHub · Windows, macOS & Linux. |
+
+> The video is generated entirely from source: `scripts/record_demo_video.py` drives the real UI in Chrome via Playwright, `scripts/build_demo_video.py` retimes the footage, renders every overlay/panel/chart card and synthesises the soundtrack, and FFmpeg encodes the final H.264/AAC MP4.
+
+---
+
 ## 🎬 90-Second Demo & Workflow
 
 <p align="center">
@@ -63,7 +93,7 @@
 
 ### Try the demo sandbox
 
-Generate a realistic 16-file messy Downloads folder (invoices, EXIF photos, DOCX, a byte-identical duplicate and a partial `.crdownload`) and run the same flow yourself:
+Generate a realistic 17-file messy Downloads folder (invoices, EXIF photos, DOCX, a byte-identical duplicate and a partial `.crdownload`) and run the same flow yourself:
 
 ```bash
 python3 scripts/create_demo_folder.py    # writes demo-sandbox/Messy_Downloads/
@@ -110,7 +140,7 @@ Rules mode is the default, so a fresh install is useful even before Ollama is co
 Prerequisites: Node.js 20+, Rust 1.94+ (the global-shortcut plugin's minimum; latest stable recommended), and on Windows: WebView2 Runtime plus Visual Studio C++ Build Tools.
 
 ```bash
-git clone https://github.com/tidylocal/tidylocal.git
+git clone https://github.com/netkuku2-stack/tidylocal.git
 cd tidylocal
 npm install
 npm run tauri:dev
@@ -191,9 +221,9 @@ Releases are created as drafts so you can review and publish them. macOS artifac
 
 ```
 tidylocal/
-├─ assets/                   # banner, screenshots and demo.gif for README / social
+├─ assets/                   # banner, screenshots, demo.gif and the 2-minute launch video
 ├─ demo-sandbox/             # generated messy folder (git-ignored)
-├─ scripts/                  # icon, banner, demo folder, screenshot & GIF generators
+├─ scripts/                  # icon, banner, demo folder, screenshot, GIF & demo-video pipelines
 ├─ src/
 │  ├─ components/            # Sidebar, TopBar, AboutCard, palette, onboarding
 │  ├─ features/organize/     # DropZone, badges, progress, table + folder tree
@@ -222,9 +252,12 @@ All marketing assets are generated from source, not hand-edited:
 
 ```bash
 python3 scripts/generate_banner.py       # assets/github-banner.png + .svg + social-preview.png
-python3 scripts/create_demo_folder.py    # demo-sandbox/Messy_Downloads/ (16 files)
+python3 scripts/create_demo_folder.py    # demo-sandbox/Messy_Downloads/ (17 files)
 node scripts/capture_screenshots.mjs     # real UI captures (needs `npm run preview` + Chrome/Edge)
 python3 scripts/build_demo_gif.py        # assets/demo.gif from captured walkthrough frames
+# 2-minute launch video (Playwright + Pillow + FFmpeg + numpy; needs Chrome, npm run preview running)
+python3 scripts/record_demo_video.py     # .video-frames/raw/walkthrough.webm + timeline.json
+python3 scripts/build_demo_video.py      # assets/tidylocal-demo-2min.mp4 (1080p, 120 s, with audio)
 ```
 
 ## Privacy notes
@@ -237,6 +270,7 @@ python3 scripts/build_demo_gif.py        # assets/demo.gif from captured walkthr
 
 ## Launch kit
 
+- **[2-Minute Launch Video](assets/tidylocal-demo-2min.mp4)** — 1080p narrated-by-overlay product demo ready for Reddit, LinkedIn, YouTube and Product Hunt (poster: `assets/tidylocal-demo-2min-poster.jpg`).
 - **[RELEASE_GUIDE.md](RELEASE_GUIDE.md)** — second-by-second 90-second demo script, recording setup, GIF conversion, git/GitHub release steps and launch copy.
 - **MCP setup** — see [MCP server mode](#mcp-server-mode-claude-desktop-cursor-local-agents) above.
 - **Demo data** — `python3 scripts/create_demo_folder.py` builds `demo-sandbox/Messy_Downloads/`.
@@ -245,7 +279,7 @@ python3 scripts/build_demo_gif.py        # assets/demo.gif from captured walkthr
 
 Created &amp; maintained by **Ermiyas Chane** ([@netkuku2-stack](https://github.com/netkuku2-stack)).
 
-- [Project GitHub](https://github.com/tidylocal/tidylocal)
+- [Project GitHub](https://github.com/netkuku2-stack/tidylocal)
 - [Creator GitHub](https://github.com/netkuku2-stack)
 - [LinkedIn](https://linkedin.com/in/ermiyaschane08)
 - [Email](mailto:ermiyaschane@outlook.com)
