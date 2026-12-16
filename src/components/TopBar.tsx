@@ -25,6 +25,10 @@ const ANALYSIS_MODES: {
 
 const PAGE_META: Record<PageId, { title: string; subtitle: string }> = {
   organize: { title: "Organize", subtitle: "Scan, preview and tidy a folder" },
+  search: {
+    title: "Search & Ask",
+    subtitle: "Hybrid keyword + semantic search across indexed files",
+  },
   watch: { title: "Watch Mode", subtitle: "Let TidyLocal watch folders for you" },
   history: { title: "History & Undo", subtitle: "Every change is reversible" },
   settings: { title: "Settings", subtitle: "Models, endpoints and custom rules" },

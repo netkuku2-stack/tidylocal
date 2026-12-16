@@ -131,6 +131,10 @@ fn ensure_schema(connection: &Connection) -> Result<(), String> {
             .execute_batch("ALTER TABLE moves ADD COLUMN status TEXT NOT NULL DEFAULT 'applied'")
             .map_err(|error| format!("Could not migrate moves table: {error}"))?;
     }
+
+    // Search index tables (`indexed_files` + FTS5 `files_fts`) live in the
+    // same local SQLite file and migrate idempotently via IF NOT EXISTS.
+    crate::indexer::ensure_schema(connection)?;
     Ok(())
 }
 

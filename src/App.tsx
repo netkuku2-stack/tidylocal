@@ -6,6 +6,7 @@ import { TopBar } from "@/components/TopBar";
 import { Toast } from "@/components/ui/Toast";
 import { HistoryPage } from "@/pages/HistoryPage";
 import { OrganizePage } from "@/pages/OrganizePage";
+import { SearchPage } from "@/pages/SearchPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { WatchPage } from "@/pages/WatchPage";
 import { AppStoreProvider, useApp } from "@/store/AppStore";
@@ -32,6 +33,7 @@ function Workspace() {
       <main className="flex min-w-0 flex-1 flex-col">
         <TopBar onOpenPalette={() => setPaletteOpen(true)} />
         {activePage === "organize" && <OrganizePage />}
+        {activePage === "search" && <SearchPage />}
         {activePage === "watch" && <WatchPage />}
         {activePage === "history" && <HistoryPage />}
         {activePage === "settings" && <SettingsPage />}

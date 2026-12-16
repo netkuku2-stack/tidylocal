@@ -20,6 +20,9 @@ const DOCX_XML_LIMIT: u64 = 2 * 1024 * 1024;
 /// PDFs and images larger than this are skipped instead of decoded.
 const MAX_PARSE_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
+/// Maximum decompressed size of a single XLSX/ODS XML entry.
+const SPREADSHEET_XML_LIMIT: u64 = 2 * 1024 * 1024;
+
 /// Metadata that lets Tier 1 sort photos with zero AI and zero network calls.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExifInfo {
@@ -116,6 +119,15 @@ pub fn category_for_extension(extension: &str) -> &'static str {
         "py" | "js" | "jsx" | "ts" | "tsx" | "rs" | "go" | "java" | "c" | "h" | "cpp"
         | "html" | "css" | "json" | "yaml" | "yml" | "toml" | "sh" => "code",
         _ => "other",
+    }
+}
+
+/// Category used by the search index. Spreadsheets get their own bucket so
+/// the Search workspace can filter them separately from prose documents.
+pub fn index_category_for_extension(extension: &str) -> &'static str {
+    match extension {
+        "xls" | "xlsx" | "ods" | "csv" => "sheet",
+        _ => category_for_extension(extension),
     }
 }
 
@@ -222,6 +234,79 @@ fn strip_xml(xml: &str, limit: usize) -> String {
     normalize_whitespace(&output, limit)
 }
 
+/// Strips XML tags and decodes the common entities, inserting a space where
+/// each tag used to be so adjacent spreadsheet cells never run together.
+fn xml_to_text(xml: &str, limit: usize) -> String {
+    static TAG_PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = TAG_PATTERN.get_or_init(|| {
+        regex::Regex::new(r"<[^>]*>").expect("XML tag pattern is valid")
+    });
+    let stripped = pattern.replace_all(xml, " ");
+    let decoded = stripped
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    normalize_whitespace(&decoded, limit)
+}
+
+fn extract_zip_text_entry(path: &Path, entry_name: &str, limit: usize) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let entry = archive.by_name(entry_name).ok()?;
+    let mut bytes = Vec::new();
+    entry
+        .take(SPREADSHEET_XML_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let xml = String::from_utf8_lossy(&bytes);
+    let text = xml_to_text(&xml, limit);
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn combine_text_pieces(pieces: Vec<String>, limit: usize) -> Option<String> {
+    if pieces.is_empty() {
+        return None;
+    }
+    let joined = normalize_whitespace(&pieces.join(" "), limit);
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+/// Lightweight XLSX text extraction with the bundled `zip` crate: shared
+/// strings plus the first worksheet (inline strings and numeric values).
+fn extract_xlsx(path: &Path, limit: usize) -> Option<String> {
+    if !within_parse_limit(path) {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    if let Some(shared) = extract_zip_text_entry(path, "xl/sharedStrings.xml", limit) {
+        pieces.push(shared);
+    }
+    if let Some(sheet) = extract_zip_text_entry(path, "xl/worksheets/sheet1.xml", limit) {
+        pieces.push(sheet);
+    }
+    combine_text_pieces(pieces, limit)
+}
+
+/// ODS text lives in `content.xml`; the same zip-based XML strip handles it.
+fn extract_ods(path: &Path, limit: usize) -> Option<String> {
+    if !within_parse_limit(path) {
+        return None;
+    }
+    extract_zip_text_entry(path, "content.xml", limit)
+}
+
 fn extract_docx(path: &Path, limit: usize) -> Option<String> {
     if !within_parse_limit(path) {
         return None;
@@ -239,13 +324,21 @@ fn extract_docx(path: &Path, limit: usize) -> Option<String> {
 }
 
 pub fn extract_text(path: &Path, extension: &str) -> Option<String> {
-    let limit = PREVIEW_LIMIT;
+    extract_text_with_limit(path, extension, PREVIEW_LIMIT)
+}
+
+/// Same extraction pipeline with a configurable output budget. The search
+/// indexer uses this to store up to 8 KB of text per file while scan previews
+/// stay short.
+pub fn extract_text_with_limit(path: &Path, extension: &str, limit: usize) -> Option<String> {
     match extension {
         "txt" | "md" | "csv" | "json" | "log" | "py" | "js" | "jsx" | "ts" | "tsx"
         | "rs" | "go" | "java" | "c" | "h" | "cpp" | "html" | "css" | "yaml" | "yml"
         | "toml" | "xml" | "ini" | "sh" => read_plain_text(path, limit),
         "pdf" => extract_pdf(path, limit),
         "docx" | "odt" => extract_docx(path, limit),
+        "xlsx" => extract_xlsx(path, limit),
+        "ods" => extract_ods(path, limit),
         _ => None,
     }
 }
@@ -313,6 +406,84 @@ mod tests {
         assert!(!within_parse_limit(&path));
         assert!(extract_pdf(&path, PREVIEW_LIMIT).is_none());
         assert!(make_thumbnail(&path).is_none());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn xlsx_extraction_reads_shared_strings_and_sheet_values() {
+        use std::io::Write;
+
+        let unique = format!(
+            "tidylocal-extract-xlsx-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        let shared = r#"<?xml version="1.0"?><sst><si><t>Invoice</t></si><si><t>ACME &amp; Co</t></si><si><t>Total</t></si></sst>"#;
+        let sheet = r#"<worksheet><sheetData><row><c><v>1250</v></c></row></sheetData></worksheet>"#;
+        {
+            let file = fs::File::create(&path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("xl/sharedStrings.xml", zip::write::FileOptions::default())
+                .unwrap();
+            writer.write_all(shared.as_bytes()).unwrap();
+            writer
+                .start_file(
+                    "xl/worksheets/sheet1.xml",
+                    zip::write::FileOptions::default(),
+                )
+                .unwrap();
+            writer.write_all(sheet.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let text = extract_text(&path, "xlsx").unwrap();
+        assert!(text.contains("Invoice"), "missing cell text: {text}");
+        assert!(text.contains("ACME & Co"), "entities not decoded: {text}");
+        assert!(text.contains("Total"), "missing cell text: {text}");
+        assert!(text.contains("1250"), "missing numeric cell: {text}");
+        assert!(
+            text.contains("Invoice ACME & Co Total"),
+            "cells must stay separated: {text}"
+        );
+        assert!(extract_text(&path, "xlsx").is_some());
+        assert_eq!(index_category_for_extension("xlsx"), "sheet");
+        assert_eq!(index_category_for_extension("ods"), "sheet");
+        assert_eq!(index_category_for_extension("pdf"), "pdf");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ods_extraction_reads_content_xml() {
+        use std::io::Write;
+
+        let unique = format!(
+            "tidylocal-extract-ods-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        let content = r#"<office:document-content><office:body><office:spreadsheet><table:table><table:row><table:cell><text:p>Quarterly Budget</text:p></table:cell><table:cell><text:p>4200</text:p></table:cell></table:row></table:table></office:spreadsheet></office:body></office:document-content>"#;
+        {
+            let file = fs::File::create(&path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("content.xml", zip::write::FileOptions::default())
+                .unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let text = extract_text(&path, "ods").unwrap();
+        assert!(text.contains("Quarterly Budget"), "missing ODS text: {text}");
+        assert!(text.contains("4200"), "missing ODS number: {text}");
         let _ = fs::remove_file(&path);
     }
 

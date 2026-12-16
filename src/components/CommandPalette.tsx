@@ -10,6 +10,7 @@ import {
   Radar,
   RotateCcw,
   ScanSearch,
+  Search,
   Settings2,
   Sparkles,
   Trash2,
@@ -30,7 +31,7 @@ interface CommandAction {
   run: () => void;
 }
 
-const GROUP_ORDER = ["Quick actions", "Analysis tier", "Navigate"];
+const GROUP_ORDER = ["Search", "Quick actions", "Analysis tier", "Navigate"];
 
 /** Exact substring wins; otherwise fall back to an ordered-subsequence match. */
 function fuzzyScore(query: string, text: string): number {
@@ -58,6 +59,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const {
     activePage,
     setActivePage,
+    setSearchQuery,
     settings,
     updateSettings,
     ollama,
@@ -91,6 +93,20 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     ];
 
     return [
+      {
+        id: "search-files",
+        label: query.trim()
+          ? `Search files for “${query.trim()}”`
+          : "Search indexed files",
+        subtitle: "Open Search & Ask — keyword + semantic search",
+        group: "Search",
+        icon: Search,
+        keywords: "find lookup full text semantic content index ask",
+        run: () => {
+          if (query.trim()) setSearchQuery(query.trim());
+          setActivePage("search");
+        },
+      },
       {
         id: "pick-folder",
         label: "Select folder to organize",
@@ -178,6 +194,18 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         run: go("organize"),
       },
       {
+        id: "nav-search",
+        label: "Go to Search & Ask",
+        subtitle:
+          activePage === "search"
+            ? "Current page"
+            : "Hybrid search across indexed files",
+        group: "Navigate",
+        icon: Search,
+        keywords: "find lookup semantic full text index",
+        run: go("search"),
+      },
+      {
         id: "nav-watch",
         label: "Go to Watch Mode",
         subtitle: activePage === "watch" ? "Current page" : "Live folder activity",
@@ -208,6 +236,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   }, [
     activePage,
     setActivePage,
+    setSearchQuery,
+    query,
     settings.analysisMode,
     settings.watchedFolders.length,
     updateSettings,
@@ -231,7 +261,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         action,
         score: fuzzyScore(query, `${action.label} ${action.subtitle} ${action.keywords}`),
       }))
-      .filter((entry) => entry.score >= 0);
+      // The "Search files for …" action stays available for any typed text.
+      .filter((entry) => entry.score >= 0 || entry.action.id === "search-files");
     scored.sort((left, right) => {
       const groupDiff =
         GROUP_ORDER.indexOf(left.action.group) - GROUP_ORDER.indexOf(right.action.group);

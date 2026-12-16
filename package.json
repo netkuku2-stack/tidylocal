@@ -1,7 +1,7 @@
 {
   "name": "tidylocal",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "description": "TidyLocal \u2014 a private, local-first AI file organizer for Windows",
   "author": "Ermiyas Chane <ermiyaschane@outlook.com>",

@@ -10,9 +10,13 @@ import type {
   CloudKeyStatus,
   FileMeta,
   HistoryRecord,
+  IndexReport,
   OllamaSnapshot,
   ScanOptions,
   ScanProgressEvent,
+  SearchOptions,
+  SearchResponse,
+  SearchResultItem,
   Suggestion,
   SystemInfo,
   TrashResult,
@@ -363,7 +367,136 @@ export async function getSystemInfo(): Promise<SystemInfo> {
         : /Linux/i.test(agent)
           ? "linux"
           : "browser";
-    return { os, arch: "browser", appVersion: "0.1.1" };
+    return { os, arch: "browser", appVersion: "0.2.0" };
   }
   return invoke<SystemInfo>("get_system_info");
+}
+
+// ---------------------------------------------------------------------------
+// v0.2.0 — Local index & hybrid search
+// ---------------------------------------------------------------------------
+
+function mockSearchCategory(option: string, extension: string): string {
+  if (["xls", "xlsx", "ods", "csv"].includes(extension)) return "sheet";
+  return option;
+}
+
+/** Browser-preview search over the sample rows (keyword only, sample data). */
+function mockSearch(options: SearchOptions): SearchResponse {
+  const started = Date.now();
+  const raw = options.query.trim();
+  const tokens = raw
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  const filter = options.filter ?? "all";
+  const limit = options.limit ?? 20;
+  const results: SearchResultItem[] = [];
+  let keywordMatches = 0;
+
+  if (tokens.length > 0) {
+    MOCK_FILES.forEach((file, index) => {
+      const extension = extensionOf(file.originalName);
+      const category = mockSearchCategory(file.category, extension);
+      if (filter !== "all" && category !== filter) return;
+      const haystack = `${file.originalName} ${file.reason}`.toLowerCase();
+      if (!tokens.some((token) => haystack.includes(token))) return;
+      keywordMatches += 1;
+      if (results.length >= limit) return;
+
+      const source = file.reason;
+      const lower = source.toLowerCase();
+      let position = -1;
+      let length = 0;
+      for (const token of tokens) {
+        const found = lower.indexOf(token);
+        if (found >= 0 && (position < 0 || found < position)) {
+          position = found;
+          length = token.length;
+        }
+      }
+      const snippet =
+        position >= 0
+          ? `${source.slice(0, position)}[[${source.slice(position, position + length)}]]${source.slice(position + length)}`
+          : `[[${file.originalName}]]`;
+
+      results.push({
+        id: index + 1,
+        path: file.originalPath,
+        name: file.originalName,
+        category,
+        extension,
+        size: file.sizeBytes,
+        modifiedAt: file.modifiedAt,
+        snippet,
+        textPreview: file.reason,
+        score: 1 / (60 + results.length + 1),
+        keywordScore: 1,
+        semanticScore: null,
+        matchedBy: "keyword",
+      });
+    });
+  }
+
+  return {
+    query: raw,
+    results,
+    totalIndexed: MOCK_FILES.length,
+    keywordMatches,
+    semanticMatches: 0,
+    semanticAvailable: false,
+    embeddingModel: null,
+    tookMs: Date.now() - started,
+    notice: raw
+      ? "Browser preview — sample keyword results only. Run the desktop app to index and search real files."
+      : null,
+  };
+}
+
+export async function searchFiles(options: SearchOptions): Promise<SearchResponse> {
+  if (!isTauri()) return mockSearch(options);
+  return invoke<SearchResponse>("search_files", {
+    query: options.query,
+    filter: options.filter ?? "all",
+    limit: options.limit ?? 20,
+    embedModel: options.embedModel ?? null,
+    ollamaEndpoint: options.ollamaEndpoint ?? null,
+  });
+}
+
+export async function indexFolder(
+  root: string,
+  options?: {
+    recursive?: boolean;
+    embedModel?: string | null;
+    ollamaEndpoint?: string;
+  },
+): Promise<IndexReport> {
+  if (!isTauri()) {
+    const started = Date.now();
+    return {
+      root,
+      indexed: MOCK_FILES.length,
+      updated: 0,
+      unchanged: 0,
+      removed: 0,
+      embedded: 0,
+      embeddingError: null,
+      totalFiles: MOCK_FILES.length,
+      totalIndexed: MOCK_FILES.length,
+      tookMs: Date.now() - started,
+    };
+  }
+  return invoke<IndexReport>("index_folder", {
+    root,
+    recursive: options?.recursive ?? true,
+    embedModel: options?.embedModel ?? null,
+    ollamaEndpoint: options?.ollamaEndpoint ?? null,
+  });
+}
+
+/** Opens an indexed file via the OS. The backend rejects unindexed paths. */
+export async function openIndexedFile(path: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("open_indexed_file", { path });
 }

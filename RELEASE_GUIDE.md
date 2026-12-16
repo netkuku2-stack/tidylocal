@@ -1,6 +1,6 @@
-# TidyLocal v0.1.1 — Release & Launch Guide
+# TidyLocal v0.2.0 — Release & Launch Guide
 
-Everything needed to verify, record, publish and promote TidyLocal v0.1.1.
+Everything needed to verify, record, publish and promote TidyLocal v0.2.0.
 
 <p align="center">
   <img src="assets/github-banner.png" alt="TidyLocal banner" width="80%">
@@ -12,10 +12,10 @@ Everything needed to verify, record, publish and promote TidyLocal v0.1.1.
 
 | Item | Command / file | Status |
 | --- | --- | --- |
-| Frontend typecheck | `npm run typecheck` | ✅ verified locally |
-| Production build | `npm run build` (JS ≈ 98 KB gzip, dist ≈ 593 KB) | ✅ verified locally |
-| Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml --all-targets` | ✅ 62 passed, 0 failed, 0 warnings |
-| Rust release binary | `npm run tauri:build -- --bundles none` (or `--no-bundle`) | ✅ `tidylocal.exe` v0.1.1 built + MCP smoke-tested |
+| Frontend typecheck | `npm run typecheck` | ✅ verified locally (v0.2.0) |
+| Production build | `npm run build` (JS ≈ 105 KB gzip, dist ≈ 678 KB) | ✅ verified locally |
+| Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml --all-targets` | ✅ 76 passed, 0 failed, 0 warnings |
+| Rust release binary | `npm run tauri:build -- --bundles none` (or `--no-bundle`) | ✅ `tidylocal.exe` v0.2.0 built (20 MB, <22 MB target) |
 | GitHub banner | `assets/github-banner.png` + `.svg` + `assets/social-preview.png` (1280×640) | ✅ generated |
 | Screenshots | `assets/screenshot-{organize,tree,watch,history,settings,about,onboarding,command-palette}.png` | ✅ captured from the real UI |
 | Demo loop | `assets/demo.gif` (960×600, ~13 s, 1.8 MB) | ✅ captured from the browser preview |
@@ -104,7 +104,7 @@ python3 scripts/create_demo_folder.py
 
 **End-card text:**
 
-> **TidyLocal v0.1.1** — Ultra-Lightweight, 100% Local-First AI File Organizer
+> **TidyLocal v0.2.0** — Ultra-Lightweight, 100% Local-First AI File Organizer &amp; Hybrid Search
 > Built with Rust & Tauri v2 · MIT · `github.com/tidylocal/tidylocal`
 > *Windows · macOS · Linux — Rules mode works offline on any PC; Local AI via Ollama.*
 
@@ -168,7 +168,7 @@ git config --global user.email "ermiyaschane@outlook.com"
 git init -b main
 git add .
 git status                       # confirm node_modules, target, dist, demo-sandbox are NOT staged
-git commit -m "chore: release TidyLocal v0.1.1
+git commit -m "chore: release TidyLocal v0.2.0
 
 - local-first AI file organizer (Rust + Tauri v2 + React 19 + TS 5.9)
 - 3-tier engine: deterministic rules, Ollama local AI, optional cloud
@@ -196,8 +196,8 @@ git push -u origin main
 Push the version tag — this triggers `.github/workflows/release.yml`:
 
 ```bash
-git tag -a v0.1.1 -m "TidyLocal v0.1.1 — first public release"
-git push origin v0.1.1
+git tag -a v0.2.0 -m "TidyLocal v0.2.0 — document intelligence & hybrid search"
+git push origin v0.2.0
 ```
 
 If you choose the personal-account remote, update the repo links in
@@ -217,10 +217,11 @@ so everything points at one canonical repository.
 ### Suggested release notes
 
 ```markdown
-## TidyLocal v0.1.1 — your files, your machine, your rules
+## TidyLocal v0.2.0 — your files, your machine, your rules
 
 The first public release of TidyLocal: a 100% private, local-first desktop
-file organizer built with Rust and Tauri v2.
+file organizer built with Rust and Tauri v2, now with local document
+intelligence and hybrid search.
 
 ### Highlights
 - 🧠 3-tier engine — deterministic Rules (no AI, any PC), Local AI via Ollama, optional OpenAI-compatible Cloud
@@ -234,6 +235,8 @@ file organizer built with Rust and Tauri v2.
 - 📴 Offline UI, bundled Inter font, no telemetry
 - 🔐 **v0.1.1 security & reliability hardening** — cloud API keys stored in the OS keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service), never SQLite or the UI; canonical path containment rejects traversal, absolute/UNC paths, symlinks and cross-volume escapes; move batches journaled as `pending` in SQLite WAL mode before any file is touched, with crash reconciliation and per-file undo outcomes
 - 🛡️ Strict Tauri CSP, least-privilege capabilities (filesystem plugin removed, opener allowlisted to http/https/mailto), bounded file extraction and scan caps, SHA-pinned CI with a mandatory test gate before release builds
+- 🔎 **v0.2.0 hybrid local search** — dedicated Search & Ask workspace with FTS5 BM25 keyword search, optional Ollama semantic embeddings fused through Reciprocal Rank Fusion, incremental indexing (SHA-256 + `modified_at` skip), XLSX/ODS text extraction, highlighted snippets, type filters, file details and indexed-only Open / Reveal actions
+- ⌨️ `Ctrl+K` command palette now includes a pinned “Search files for …” action that opens Search & Ask with the typed query
 
 ### Downloads (unsigned builds)
 Use the platform asset below. Windows may show SmartScreen ("More info → Run anyway");
@@ -242,6 +245,8 @@ or run `npm run tauri:build -- --no-bundle` locally.
 
 ### Known limitations
 - Cloud mode requires you to enter your own endpoint and API key
+- Semantic search requires an Ollama embedding model (for example `nomic-embed-text` or another embed-capable model); FTS5 keyword search works fully offline without Ollama
+- OCR for scanned PDFs/images and a persistent knowledge graph are not part of this release
 - macOS builds are not notarized
 - No auto-updater yet
 
@@ -260,6 +265,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
+- v0.2.0 local results on 2026-12-16: `npm run typecheck` and `npm run build` pass (JS 353.80 kB / 104.74 kB gzip); `cargo test --manifest-path src-tauri/Cargo.toml --all-targets` reports **76 passed / 0 failed**, zero warnings; `npm run tauri:build -- --no-bundle` produced `src-tauri/target/release/tidylocal.exe` (20 MB, v0.2.0).
+- v0.2.0 search and document-intelligence tests cover: incremental indexing with unchanged-file skipping (mtime+size fast path and SHA-256), deleted-file pruning, FTS5 BM25 keyword ranking with snippet markers and category filters, injection-safe FTS query building, XLSX (`xl/sharedStrings.xml` + sheet) and ODS (`content.xml`) extraction, 8 KB extracted-text cap, embedding encode/decode roundtrip, cosine similarity (parallel/opposite/orthogonal/invalid), Reciprocal Rank Fusion ordering and deterministic ties, semantic-only ranking from `embedding_blob`, keyword-only fallback, hybrid labelling, and indexed-path-only checks.
 - v0.1.1 local results on 2026-12-16: `npm run typecheck` and `npm run build` pass; `cargo test --manifest-path src-tauri/Cargo.toml --all-targets` reports **62 passed / 0 failed**, zero warnings (33 → 62 tests with 29 new security/reliability tests); `npm run tauri:build -- --no-bundle` produced `src-tauri/target/release/tidylocal.exe` (≈19 MB, v0.1.1).
 - v0.1.1 security & reliability hardening verified by tests: canonical path containment (`resolve_safe_target` rejects traversal, absolute/drive/UNC paths, symlinked destinations and sources), crash-safe SQLite WAL journaling (`pending` → `applied` / `partial`, startup reconciliation), cross-volume copy-verify-fsync-rename moves, per-file undo conflict outcomes, OS keychain credential storage (no secrets in SQLite or UI), strict AI output allowlist and custom-rule precedence, bounded extraction (8 KB plain text, 2 MB DOCX XML, 50 MB PDF/image cap) and 5,000-file scan cap, plus a `--mcp` schema that never requests a cloud API key.
 - CI (`.github/workflows/ci.yml` + `release.yml`): SHA-pinned actions, `npm ci`, least-privilege per-job `permissions`, and a mandatory `typecheck` + `build` + `cargo test` gate before any release build.

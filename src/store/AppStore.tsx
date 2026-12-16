@@ -73,6 +73,10 @@ interface AppStoreValue {
   setSelectedFolder: (folder: string | null) => void;
   pickFolder: () => Promise<string | null>;
 
+  /** Shared Search workspace query so Ctrl+K can jump straight into a search. */
+  searchQuery: string;
+  setSearchQuery: (query: string) => void;
+
   files: FileAnalysisItem[];
   duplicateCount: number;
   selectedIds: Set<string>;
@@ -146,6 +150,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [settingsReady, setSettingsReady] = useState(false);
   const [ollama, setOllama] = useState<OllamaStatus>(MOCK_OLLAMA);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const [files, setFiles] = useState<FileAnalysisItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [scanStatus, setScanStatus] = useState<ScanStatus>("idle");
@@ -738,6 +743,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       selectedFolder,
       setSelectedFolder,
       pickFolder,
+      searchQuery,
+      setSearchQuery,
       files,
       duplicateCount,
       selectedIds,
@@ -777,6 +784,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       refreshOllama,
       selectedFolder,
       pickFolder,
+      searchQuery,
       files,
       duplicateCount,
       selectedIds,

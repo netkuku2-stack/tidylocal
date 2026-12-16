@@ -5,6 +5,7 @@
 mod commands;
 mod db;
 mod extract;
+mod indexer;
 pub mod mcp;
 mod models;
 mod rules;
@@ -23,6 +24,7 @@ use commands::{
     },
     ollama::check_ollama_status,
     scan::scan_directory,
+    search::{index_folder, open_indexed_file, search_files},
     settings::{
         clear_cloud_api_key, load_settings, save_cloud_api_key, save_settings,
     },
@@ -54,6 +56,9 @@ pub fn run() {
             stop_watch,
             get_watch_status,
             move_duplicates_to_trash,
+            search_files,
+            index_folder,
+            open_indexed_file,
             get_system_info
         ])
         .setup(|app| {

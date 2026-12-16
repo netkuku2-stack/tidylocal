@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <sub>Status: <strong>v0.1.1</strong> · security &amp; reliability hardened · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
+  <sub>Status: <strong>v0.2.0</strong> · document intelligence &amp; hybrid local search · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
 </p>
 
 ---
@@ -124,6 +124,10 @@ Cloud file organizers upload your documents. TidyLocal does not need the cloud a
 - **Folder tree preview** — switch the dry-run preview between a table and a collapsible "after" folder tree that shows the exact resulting structure.
 - **MCP server mode** — `tidylocal --mcp` exposes `scan_and_preview_folder` and `organize_folder` over stdio for Claude Desktop, Cursor and local agents. Moves require explicit confirmation and stay inside the named folder.
 - **Offline UI** — Inter font is bundled; there are no CDN assets.
+- **Search & Ask (v0.2.0)** — a dedicated Search workspace with instant search-as-you-type, type filters (All, PDFs, Docs, Sheets, Photos), highlighted snippets, file details, and one-click Open file / Reveal in folder. `Ctrl+K` (or any typed text in the command palette) jumps straight into a search.
+- **Hybrid local search engine (v0.2.0)** — SQLite FTS5 BM25 keyword search over file names, paths and extracted text fused via Reciprocal Rank Fusion with local semantic vector search (Ollama `/api/embeddings`, cosine similarity in Rust over `embedding_blob` vectors). If Ollama is offline or no embedding model is installed, results degrade cleanly to FTS5 keyword search with a visible notice.
+- **Incremental document indexer (v0.2.0)** — `indexed_files` + `files_fts` live in the existing `tidylocal_history.db`. Unchanged files are skipped using SHA-256 plus `modified_at` (fast mtime+size check first), deleted files are pruned, and extracted text is capped at 8 KB per file. Spreadsheet text extraction reads `xl/sharedStrings.xml` + the first worksheet from XLSX and `content.xml` from ODS using the existing `zip` crate — no new native dependencies.
+- **Document intelligence extraction (v0.2.0)** — search indexing covers TXT, MD, CSV, JSON, code files, PDF (lopdf), DOCX/ODT, XLSX and ODS.
 
 ## The 3-Tier Hybrid Engine
 
@@ -209,7 +213,7 @@ Cursor uses the same `mcpServers` shape in its MCP settings. The server writes p
 
 ## Release pipeline
 
-Pushing a version tag (for example `git tag v0.1.1 && git push origin v0.1.1`) runs `.github/workflows/release.yml`, which uses `tauri-apps/tauri-action` to build and attach:
+Pushing a version tag (for example `git tag v0.2.0 && git push origin v0.2.0`) runs `.github/workflows/release.yml`, which uses `tauri-apps/tauri-action` to build and attach:
 
 - Windows: `.exe` (NSIS) and `.msi` (WiX)
 - macOS: `.dmg`
@@ -227,7 +231,7 @@ tidylocal/
 ├─ src/
 │  ├─ components/            # Sidebar, TopBar, AboutCard, palette, onboarding
 │  ├─ features/organize/     # DropZone, badges, progress, table + folder tree
-│  ├─ pages/                 # Organize, Watch, History, Settings
+│  ├─ pages/                 # Organize, Search & Ask, Watch, History, Settings
 │  ├─ store/AppStore.tsx     # React context: scan/apply/undo/watch/persistence
 │  ├─ lib/tauri.ts           # typed IPC boundary with browser fallbacks
 │  ├─ types/                 # shared domain contracts
@@ -236,14 +240,15 @@ tidylocal/
 └─ src-tauri/src/
    ├─ lib.rs                 # commands, plugins, tray, shortcut, setup
    ├─ models.rs              # camelCase serde IPC structs
-   ├─ db.rs                  # SQLite batches, moves and settings tables
-   ├─ extract.rs             # text / PDF / DOCX / EXIF / thumbnail extraction
+   ├─ db.rs                  # SQLite history, moves and settings tables (+ index schema hook)
+   ├─ extract.rs             # text / PDF / DOCX / XLSX / ODS / EXIF / thumbnail extraction
+   ├─ indexer.rs             # incremental indexer, FTS5 BM25, embeddings, cosine + RRF search
    ├─ rules.rs               # Tier 1 analysis (keywords, EXIF photos, dates)
    ├─ util.rs                # filename sanitising, collision-safe paths, tests
    ├─ mcp.rs                 # --mcp JSON-RPC tool server over stdio
    ├─ watch.rs               # debounced notify watcher
    ├─ tray.rs                # tray menu, close-to-tray, shortcut handling
-   └─ commands/              # scan, analyze, ollama, files, settings, system, watch
+   └─ commands/              # scan, analyze, ollama, files, settings, search, system, watch
 ```
 
 ### Reproducible assets
@@ -263,8 +268,9 @@ python3 scripts/build_demo_video.py      # assets/tidylocal-demo-2min.mp4 (1080p
 ## Privacy & Security
 
 - **v0.1.1 hardening:** cloud API keys live only in the OS keychain (never SQLite or the UI), every move is confined to the approved folder through canonical path containment (traversal, symlinks and cross-volume escapes rejected), and batches are journaled ahead in SQLite WAL mode (`pending` → `applied`) so a crash mid-move is reconciled safely on startup.
+- **v0.2.0 hybrid search:** the index is strictly local. Files are only indexed when you choose a folder on the Search & Ask page; metadata, up to 8 KB of extracted text per file and optional embedding vectors are stored in the local SQLite file. Query and document embeddings are requested only from your configured Ollama endpoint, never from a cloud service. Opening a file from search results is restricted on the backend to exact paths present in `indexed_files`, and FTS5 queries are built from alphanumeric prefix tokens only, so arbitrary search text cannot inject FTS syntax.
 - File contents never leave the machine in Rules or Local AI mode.
-- The SQLite database lives in the OS app-data directory and contains paths, not file contents.
+- The SQLite database lives in the OS app-data directory and stores history, settings and the opt-in local search index (paths, metadata, capped extracted text and embeddings for indexed folders). Nothing in it is uploaded.
 - Cloud API keys are stored in your OS keychain (Windows Credential Manager, macOS Keychain or Linux Secret Service), never in SQLite, and are never returned to the UI.
 - Every move is confined to the folder you explicitly approved: absolute destinations, `..` traversal, drive/UNC prefixes, symlinks and extension-changing names are rejected; AI output is validated against a strict allowlist and treated as untrusted input.
 - Moves are journalled as `pending` in SQLite before any file is touched, with crash reconciliation on startup.
@@ -291,10 +297,11 @@ Created &amp; maintained by **Ermiyas Chane** ([@netkuku2-stack](https://github.
 ## Roadmap
 
 - [x] OS keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service) for cloud API keys
+- [x] Local SQLite FTS5 index, XLSX/ODS text extraction and hybrid semantic vector search (v0.2.0)
 - [ ] Universal macOS builds and code signing in CI
 - [ ] Rule import/export
-- [ ] Local vector index for semantic similarity
-- [x] Unit tests for Rust analysis, collision handling, EXIF paths, path containment, undo conflicts, DB journaling and MCP tools
+- [ ] OCR for scanned PDFs/images and personal knowledge graph (future phases)
+- [x] Unit tests for Rust analysis, collision handling, EXIF paths, path containment, undo conflicts, DB journaling, MCP tools, FTS5 indexing/search, XLSX extraction, cosine similarity and RRF ranking
 
 ## Contributing
 

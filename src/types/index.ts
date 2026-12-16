@@ -3,7 +3,7 @@
  * one-to-one to a struct in `src-tauri/src/models.rs`.
  */
 
-export type PageId = "organize" | "watch" | "history" | "settings";
+export type PageId = "organize" | "search" | "watch" | "history" | "settings";
 
 export type FileCategory = "pdf" | "image" | "document" | "archive" | "code" | "other";
 
@@ -248,3 +248,64 @@ export interface SystemInfo {
 }
 
 export type ScanStatus = "idle" | "scanning" | "complete";
+
+// ---------------------------------------------------------------------------
+// v0.2.0 — Hybrid local search & document intelligence
+// ---------------------------------------------------------------------------
+
+export type SearchCategoryFilter = "all" | "pdf" | "document" | "sheet" | "image";
+
+/** One hit from the Rust hybrid search engine (`search_files`). */
+export interface SearchResultItem {
+  id: number;
+  path: string;
+  name: string;
+  /** pdf | image | document | sheet | archive | code | other */
+  category: string;
+  extension: string;
+  size: number;
+  modifiedAt: string;
+  /** Text snippet with matched tokens wrapped in `[[` / `]]`. */
+  snippet: string;
+  textPreview: string;
+  /** Reciprocal-rank-fusion score across keyword + semantic lists. */
+  score: number;
+  keywordScore: number | null;
+  semanticScore: number | null;
+  matchedBy: "keyword" | "semantic" | "hybrid";
+}
+
+export interface SearchResponse {
+  query: string;
+  results: SearchResultItem[];
+  totalIndexed: number;
+  keywordMatches: number;
+  semanticMatches: number;
+  /** True when a query embedding was produced and semantic ranking ran. */
+  semanticAvailable: boolean;
+  embeddingModel: string | null;
+  tookMs: number;
+  /** Graceful fallback explanation when semantic search was skipped. */
+  notice: string | null;
+}
+
+export interface SearchOptions {
+  query: string;
+  filter?: SearchCategoryFilter;
+  limit?: number;
+  embedModel?: string | null;
+  ollamaEndpoint?: string;
+}
+
+export interface IndexReport {
+  root: string;
+  indexed: number;
+  updated: number;
+  unchanged: number;
+  removed: number;
+  embedded: number;
+  embeddingError: string | null;
+  totalFiles: number;
+  totalIndexed: number;
+  tookMs: number;
+}

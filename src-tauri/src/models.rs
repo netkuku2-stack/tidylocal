@@ -281,3 +281,64 @@ pub struct TrashResult {
     pub moved: usize,
     pub skipped: usize,
 }
+
+/// One hit returned by the hybrid search engine. `snippet` marks matched
+/// tokens with `[[` / `]]` so the UI can highlight them without rendering HTML.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultItem {
+    pub id: i64,
+    pub path: String,
+    pub name: String,
+    /// pdf | image | document | sheet | archive | code | other
+    pub category: String,
+    pub extension: String,
+    pub size: u64,
+    pub modified_at: String,
+    pub snippet: String,
+    pub text_preview: String,
+    /// Reciprocal-rank-fusion score across keyword and semantic lists.
+    pub score: f64,
+    pub keyword_score: Option<f64>,
+    pub semantic_score: Option<f32>,
+    /// keyword | semantic | hybrid
+    pub matched_by: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub query: String,
+    pub results: Vec<SearchResultItem>,
+    pub total_indexed: usize,
+    pub keyword_matches: usize,
+    pub semantic_matches: usize,
+    /// True when a query embedding was produced and semantic ranking ran.
+    pub semantic_available: bool,
+    pub embedding_model: Option<String>,
+    pub took_ms: u64,
+    /// Graceful-degradation explanation shown when semantic search is skipped.
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexReport {
+    pub root: String,
+    /// New files added to the index.
+    pub indexed: usize,
+    /// Existing files whose content changed and were re-extracted.
+    pub updated: usize,
+    /// Files skipped because modified_at + size or SHA-256 matched.
+    pub unchanged: usize,
+    /// Rows removed because the file no longer exists under the root.
+    pub removed: usize,
+    /// Embeddings generated during this run.
+    pub embedded: usize,
+    pub embedding_error: Option<String>,
+    /// Files currently indexed under `root`.
+    pub total_files: usize,
+    /// Files in the whole local index.
+    pub total_indexed: i64,
+    pub took_ms: u64,
+}

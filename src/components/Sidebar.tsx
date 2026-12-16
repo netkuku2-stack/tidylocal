@@ -4,6 +4,7 @@ import {
   LayoutGrid,
   LockKeyhole,
   Radar,
+  Search,
   Settings2,
   Sparkles,
 } from "lucide-react";
@@ -13,6 +14,7 @@ import type { PageId } from "@/types";
 
 const NAV_ITEMS: { id: PageId; label: string; icon: LucideIcon }[] = [
   { id: "organize", label: "Organize", icon: LayoutGrid },
+  { id: "search", label: "Search & Ask", icon: Search },
   { id: "watch", label: "Watch Mode", icon: Radar },
   { id: "history", label: "History & Undo", icon: History },
   { id: "settings", label: "Settings", icon: Settings2 },
@@ -97,7 +99,7 @@ export function Sidebar() {
             className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 transition-colors hover:text-ink-2"
           >
             <Info size={11} />
-            v0.1.1 · About
+            v0.2.0 · About
           </button>
           <span>Open source</span>
         </div>

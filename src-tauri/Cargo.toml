@@ -1,6 +1,6 @@
 [package]
 name = "tidylocal"
-version = "0.1.1"
+version = "0.2.0"
 description = "TidyLocal - a private, local-first AI file organizer"
 authors = ["Ermiyas Chane <ermiyaschane@outlook.com>"]
 edition = "2021"
