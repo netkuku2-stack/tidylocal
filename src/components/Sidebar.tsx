@@ -99,7 +99,7 @@ export function Sidebar() {
             className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 transition-colors hover:text-ink-2"
           >
             <Info size={11} />
-            v0.2.0 · About
+            v0.2.1 · About
           </button>
           <span>Open source</span>
         </div>

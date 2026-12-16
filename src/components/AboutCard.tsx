@@ -79,7 +79,7 @@ export function AboutCard() {
     : `Offline${ollama.error ? ` — ${ollama.error}` : ""}`;
 
   const summary = [
-    `TidyLocal v${systemInfo?.appVersion ?? "0.2.0"}`,
+    `TidyLocal v${systemInfo?.appVersion ?? "0.2.1"}`,
     `OS: ${systemInfo ? `${systemInfo.os} (${systemInfo.arch})` : "detecting…"}`,
     `Active Tier: ${TIER_LABELS[settings.analysisMode] ?? settings.analysisMode}`,
     `Ollama: ${ollamaStatus}`,
@@ -105,7 +105,7 @@ export function AboutCard() {
               About TidyLocal
             </h2>
             <span className="rounded-full border border-brand/30 bg-brand-dim/60 px-2 py-0.5 font-mono text-[10px] text-brand-2">
-              v{systemInfo?.appVersion ?? "0.2.0"}
+              v{systemInfo?.appVersion ?? "0.2.1"}
             </span>
             <span className="inline-flex items-center gap-1 text-[10.5px] text-good">
               <CheckCircle2 size={11} />

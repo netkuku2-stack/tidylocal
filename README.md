@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <sub>Status: <strong>v0.2.0</strong> · document intelligence &amp; hybrid local search · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
+  <sub>Status: <strong>v0.2.1</strong> · flagship desktop polish, safe apply outcomes &amp; community rule packs · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
 </p>
 
 ---
@@ -128,6 +128,12 @@ Cloud file organizers upload your documents. TidyLocal does not need the cloud a
 - **Hybrid local search engine (v0.2.0)** — SQLite FTS5 BM25 keyword search over file names, paths and extracted text fused via Reciprocal Rank Fusion with local semantic vector search (Ollama `/api/embeddings`, cosine similarity in Rust over `embedding_blob` vectors). If Ollama is offline or no embedding model is installed, results degrade cleanly to FTS5 keyword search with a visible notice.
 - **Incremental document indexer (v0.2.0)** — `indexed_files` + `files_fts` live in the existing `tidylocal_history.db`. Unchanged files are skipped using SHA-256 plus `modified_at` (fast mtime+size check first), deleted files are pruned, and extracted text is capped at 8 KB per file. Spreadsheet text extraction reads `xl/sharedStrings.xml` + the first worksheet from XLSX and `content.xml` from ODS using the existing `zip` crate — no new native dependencies.
 - **Document intelligence extraction (v0.2.0)** — search indexing covers TXT, MD, CSV, JSON, code files, PDF (lopdf), DOCX/ODT, XLSX and ODS.
+- **Concrete folders & honest apply outcomes (v0.2.1)** — Tier 1 rules and AI analysis always assign a concrete folder (`Documents`, `Images`, `Code`, `Archives`, `Media`, `Installers`, `Others`) unless you opt into **Rename in place**. No-op rows show **Same folder** / **No change**, start unchecked, and never get renamed to `name_1.ext`. Per-file results from the Rust backend mark a row **Applied** only when that exact file moved or was renamed.
+- **Cancel & Clear workspace (v0.2.1)** — a Rust `AtomicBool` cancellation token lets you stop a scan or analysis mid-flight; **Clear** resets the Organize workspace back to the drop zone.
+- **Scalable History & undo (v0.2.1)** — search by filename/folder/batch ID, filter pills (All, Applied, Rolled back, Watch auto-moves), paginated **Load more**, and a guarded **Clear history logs** action that deletes only SQLite history rows and never touches files on disk. Consecutive Watch Mode auto-moves from one folder within five minutes collapse into a single **Watch session** batch.
+- **Inline editing, Quick Peek & stats (v0.2.1)** — click any suggested name or target folder to edit it before applying; reveal a file in Explorer/Finder or open a lightweight **Quick Peek** popover with extracted text and EXIF metadata; the Organize summary bar shows selected file size and reclaimable duplicate space.
+- **Messy-suffix cleanup (v0.2.1)** — deterministic cleanup strips accidental trailing `1 1 1` / `_1_1` / `111111` spam from suggested names while keeping real dates like `2026-11-11`.
+- **Community rule packs (v0.2.1)** — export your custom rules as a portable `.json` rule pack and import packs from others with schema validation (unsafe destinations and empty patterns are rejected).
 
 ## The 3-Tier Hybrid Engine
 
