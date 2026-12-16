@@ -27,6 +27,13 @@ use crate::{
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(250);
+/// Consecutive watch auto-moves from the same folder within this window are
+/// grouped into one "Watch session" batch so History never fills up with
+/// thousands of single-file rows.
+const WATCH_SESSION_WINDOW: Duration = Duration::from_secs(300);
+/// folder key -> (session batch id, last time this session was extended)
+static WATCH_SESSIONS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Watcher events for files TidyLocal itself just moved are ignored for this
 /// long, covering the 2s debounce plus delayed OS notifications.
 const RECENT_MOVE_TTL: Duration = Duration::from_secs(10);
@@ -122,6 +129,40 @@ pub(crate) fn was_recently_moved(path: &Path) -> bool {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     registry.contains(&key, now)
+}
+
+/// True when a new watch move in the same folder belongs to the open session.
+fn should_reuse_watch_session(last_used: Instant, now: Instant, still_undoable: bool) -> bool {
+    still_undoable && now.duration_since(last_used) < WATCH_SESSION_WINDOW
+}
+
+/// Batch id for an automatic watch move. Files arriving in the same watched
+/// folder within [`WATCH_SESSION_WINDOW`] share one `watch-<uuid>` session
+/// batch (as long as that batch is still undoable), so History shows one row
+/// per session instead of one row per file.
+fn watch_session_batch_id(app: &AppHandle, folder: &str) -> String {
+    let key = normalize_tracked_path(Path::new(folder))
+        .to_string_lossy()
+        .into_owned();
+    let now = Instant::now();
+    let mut sessions = WATCH_SESSIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((batch_id, last_used)) = sessions.get(&key) {
+        let still_undoable = crate::db::database_path(app)
+            .ok()
+            .and_then(|path| crate::db::batch_info_at(&path, batch_id).ok().flatten())
+            .map(|info| info.status == "applied" || info.status == "partial")
+            .unwrap_or(false);
+        if should_reuse_watch_session(*last_used, now, still_undoable) {
+            let reused = batch_id.clone();
+            sessions.insert(key, (reused.clone(), now));
+            return reused;
+        }
+    }
+    let fresh = format!("watch-{}", Uuid::new_v4());
+    sessions.insert(key, (fresh.clone(), now));
+    fresh
 }
 
 fn is_generated_folder_name(name: &str) -> bool {
@@ -279,7 +320,6 @@ async fn process_detected(
         return;
     }
 
-    let batch_id = format!("watch-{}", Uuid::new_v4());
     let change = ApplyChange {
         original_path: suggestion.original_path.clone(),
         suggested_name: suggestion.suggested_name.clone(),
@@ -294,6 +334,7 @@ async fn process_detected(
     } else {
         folder.clone()
     };
+    let batch_id = watch_session_batch_id(app, &approved_root);
 
     match apply_changes(
         app.clone(),
@@ -507,6 +548,29 @@ mod tests {
             "entries must expire after the 10-second TTL"
         );
         assert!(registry.recently_moved.is_empty());
+    }
+
+    #[test]
+    fn consecutive_watch_moves_group_into_one_session_within_five_minutes() {
+        let base = Instant::now();
+        assert!(should_reuse_watch_session(base, base + Duration::from_secs(60), true));
+        assert!(should_reuse_watch_session(
+            base,
+            base + Duration::from_secs(299),
+            true
+        ));
+        // A new session starts after the 5-minute window...
+        assert!(!should_reuse_watch_session(
+            base,
+            base + Duration::from_secs(300),
+            true
+        ));
+        // ...or as soon as the previous batch is no longer undoable.
+        assert!(!should_reuse_watch_session(
+            base,
+            base + Duration::from_secs(10),
+            false
+        ));
     }
 
     #[test]

@@ -168,11 +168,14 @@ export function SearchPage() {
   // Prefer a dedicated embedding model installed in Ollama; fall back to the
   // active model as requested. Failures degrade to keyword search server-side.
   const embeddingModel = useMemo(() => {
-    if (!ollama.connected) return null;
+    if (!ollama.connected || ollama.availableModels.length === 0) return null;
     const dedicated = ollama.availableModels.find((model) =>
       /embed|bge|minilm|nomic/i.test(model),
     );
-    return dedicated ?? (ollama.activeModel || null);
+    if (dedicated) return dedicated;
+    return ollama.availableModels.includes(ollama.activeModel)
+      ? ollama.activeModel
+      : (ollama.availableModels[0] ?? null);
   }, [ollama.availableModels, ollama.activeModel, ollama.connected]);
 
   useEffect(() => {
@@ -274,7 +277,9 @@ export function SearchPage() {
       : "Keyword search (BM25) only"
     : semanticReady
       ? `Semantic ready · ${embeddingModel}`
-      : "Keyword search (BM25) · Ollama offline";
+      : ollama.connected
+        ? "Keyword search (BM25) · no Ollama models"
+        : "Keyword search (BM25) · Ollama offline";
 
   return (
     <div className="tl-scroll flex-1 overflow-y-auto px-7 py-6">

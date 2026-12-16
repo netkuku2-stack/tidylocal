@@ -18,6 +18,64 @@ pub const MAX_TARGET_FOLDER_DEPTH: usize = 6;
 /// Maximum characters in a generated filename (leaves room for unique suffixes).
 pub const MAX_FILENAME_LEN: usize = 180;
 
+/// Strip accidental trailing duplicate-suffix spam from a filename stem:
+/// `report 1 1 1 1`, `demo_1_1_1`, `notes 111111`, `file-1111`.
+///
+/// Only a trailing run of at least two separate `1` tokens, or a trailing
+/// unbroken run of three or more `1`s, is removed. Real dates such as
+/// `2026-11-11` (two-digit tokens) and a single `Part 1` are left untouched.
+/// Returns the trimmed stem, or the original stem if nothing would remain.
+pub fn strip_messy_suffix(stem: &str) -> String {
+    let original = stem.trim();
+    if original.is_empty() {
+        return String::new();
+    }
+    let mut value = original.to_string();
+    loop {
+        let trimmed = value.trim_end_matches([' ', '_', '-']);
+        if trimmed.is_empty() {
+            break;
+        }
+        let tokens: Vec<&str> = trimmed.rsplit([' ', '_', '-']).collect();
+        let trailing_ones = tokens.iter().take_while(|token| **token == "1").count();
+        if trailing_ones >= 2 {
+            let bytes = trimmed.as_bytes();
+            let mut end = trimmed.len();
+            for _ in 0..trailing_ones {
+                while end > 0 && matches!(bytes[end - 1], b' ' | b'_' | b'-') {
+                    end -= 1;
+                }
+                if end > 0 && bytes[end - 1] == b'1' {
+                    end -= 1;
+                }
+            }
+            let candidate = trimmed[..end].trim_end_matches([' ', '_', '-']).to_string();
+            if !candidate.is_empty() {
+                value = candidate;
+                continue;
+            }
+            break;
+        }
+        let last_token = trimmed.rsplit([' ', '_', '-']).next().unwrap_or("");
+        let trailing_digits = last_token.chars().rev().take_while(|ch| *ch == '1').count();
+        if trailing_digits >= 3 {
+            let cut = trimmed.len() - trailing_digits;
+            let candidate = trimmed[..cut].trim_end_matches([' ', '_', '-']).to_string();
+            if !candidate.is_empty() {
+                value = candidate;
+                continue;
+            }
+        }
+        break;
+    }
+    let result = value.trim_end_matches([' ', '_', '-']).trim();
+    if result.is_empty() {
+        original.to_string()
+    } else {
+        result.to_string()
+    }
+}
+
 fn is_windows_reserved(name: &str) -> bool {
     let stem = name
         .split('.')
@@ -508,6 +566,13 @@ pub fn resolve_safe_target(
     let filename = suggested_name_for_source(source_name, suggested_name).ok_or_else(|| {
         format!("Refusing suggested name that changes or hides the file extension: {suggested_name}")
     })?;
+    // A row whose folder and name already match the file on disk is a no-op.
+    // Return the source path itself instead of treating it as a collision and
+    // silently renaming the file to `name_1.ext`.
+    let target = destination_dir.join(&filename);
+    if target == canonical_source {
+        return Ok(canonical_source);
+    }
     Ok(unique_path(&destination_dir, &filename))
 }
 
@@ -849,5 +914,24 @@ mod tests {
         } else {
             assert_eq!(output, "Documents/Invoices/2026");
         }
+    }
+
+    #[test]
+    fn messy_trailing_duplicate_suffixes_are_stripped() {
+        assert_eq!(strip_messy_suffix("demo 2min 1 1 1 1 1_1"), "demo 2min");
+        assert_eq!(strip_messy_suffix("notes_1_1_1"), "notes");
+        assert_eq!(strip_messy_suffix("report 111111"), "report");
+        assert_eq!(strip_messy_suffix("file-1111"), "file");
+        assert_eq!(
+            strip_messy_suffix("My Project 2026 11 25 at 02.56.11 1 1 1_1"),
+            "My Project 2026 11 25 at 02.56.11"
+        );
+        // Real dates and meaningful single digits are preserved.
+        assert_eq!(strip_messy_suffix("Invoice 2026-11-11"), "Invoice 2026-11-11");
+        assert_eq!(strip_messy_suffix("Part 1"), "Part 1");
+        assert_eq!(strip_messy_suffix("IMG_4821"), "IMG_4821");
+        // Nothing useful disappears.
+        assert_eq!(strip_messy_suffix("1 1 1"), "1 1 1");
+        assert_eq!(strip_messy_suffix(""), "");
     }
 }

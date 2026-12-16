@@ -59,6 +59,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   }, [modelMenuOpen]);
 
   const meta = PAGE_META[activePage];
+  const ollamaUsable = ollama.connected && ollama.availableModels.length > 0;
 
   return (
     <header className="flex h-16 shrink-0 items-center justify-between border-b border-line-soft px-7">
@@ -101,7 +102,9 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
                 ? "Rules engine — instant, no AI"
                 : mode.id === "ollama"
                   ? ollama.connected
-                    ? `Local AI via Ollama (${ollama.activeModel})`
+                    ? ollamaUsable
+                      ? `Local AI via Ollama (${ollama.activeModel})`
+                      : "Local AI — Ollama is running but has no models installed"
                     : "Local AI — Ollama is offline"
                   : "Cloud API — opt-in, uses your endpoint and key";
             return (
@@ -122,7 +125,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
                 {mode.id === "ollama" && (
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      ollama.connected ? "bg-good" : "bg-bad"
+                      ollamaUsable ? "bg-good" : ollama.connected ? "bg-warn" : "bg-bad"
                     }`}
                   />
                 )}
@@ -134,31 +137,42 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
         <button
           type="button"
           onClick={() => void refreshOllama()}
-          title={ollama.error ?? "Click to re-check the Ollama connection"}
+          title={
+            ollama.error ??
+            (ollama.connected && !ollamaUsable
+              ? "Ollama is reachable but no models are installed. Pull one with `ollama pull llama3.2`."
+              : "Click to re-check the Ollama connection")
+          }
           className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition-colors ${
-            ollama.connected
+            ollamaUsable
               ? "border-good/20 bg-good-dim/60 hover:bg-good-dim"
-              : "border-bad/20 bg-bad-dim/60 hover:bg-bad-dim"
+              : ollama.connected
+                ? "border-warn/20 bg-warn-dim/60 hover:bg-warn-dim"
+                : "border-bad/20 bg-bad-dim/60 hover:bg-bad-dim"
           }`}
         >
           {ollama.connected ? (
-            <Wifi size={13} className="text-good" />
+            <Wifi size={13} className={ollamaUsable ? "text-good" : "text-warn"} />
           ) : (
             <WifiOff size={13} className="text-bad" />
           )}
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              ollama.connected ? "bg-good tl-breathe" : "bg-bad"
+              ollamaUsable ? "bg-good tl-breathe" : ollama.connected ? "bg-warn" : "bg-bad"
             }`}
           />
           <span
             className={`text-[12px] font-medium ${
-              ollama.connected ? "text-good" : "text-bad"
+              ollamaUsable ? "text-good" : ollama.connected ? "text-warn" : "text-bad"
             }`}
           >
-            {ollama.connected ? "Ollama Connected" : "Ollama Offline"}
+            {ollama.connected
+              ? ollama.availableModels.length === 0
+                ? "Ollama · no models"
+                : "Ollama Connected"
+              : "Ollama Offline"}
           </span>
-          {ollama.connected && ollama.latencyMs != null && (
+          {ollamaUsable && ollama.latencyMs != null && (
             <span className="text-[10px] text-good/70">{ollama.latencyMs}ms</span>
           )}
         </button>

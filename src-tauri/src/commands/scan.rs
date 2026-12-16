@@ -7,6 +7,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use chrono::{DateTime, Utc};
@@ -14,6 +15,28 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use walkdir::WalkDir;
+
+/// Cooperative cancellation token for long-running scan/analyze operations.
+/// The UI calls `cancel_operation`; the scan loop and analysis pipeline check
+/// it between files and return `"Operation cancelled"`.
+static OPERATION_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub const CANCELLED_MESSAGE: &str = "Operation cancelled";
+
+/// Reset the token before a new scan starts.
+pub fn reset_cancel() {
+    OPERATION_CANCELLED.store(false, Ordering::SeqCst);
+}
+
+/// True once the user pressed Cancel for the current operation.
+pub fn is_cancelled() -> bool {
+    OPERATION_CANCELLED.load(Ordering::SeqCst)
+}
+
+#[tauri::command(async)]
+pub fn cancel_operation() {
+    OPERATION_CANCELLED.store(true, Ordering::SeqCst);
+}
 
 use crate::{
     extract::{category_for_extension, extract_text, make_thumbnail, read_exif},
@@ -254,6 +277,7 @@ where
     if !root.is_dir() {
         return Err(format!("Not a directory: {path}"));
     }
+    reset_cancel();
 
     let recursive = options.recursive.unwrap_or(false);
     let extract_content = options.extract_content.unwrap_or(true);
@@ -263,7 +287,13 @@ where
     let total = paths.len().max(1);
     let mut files = Vec::with_capacity(paths.len());
 
+    if is_cancelled() {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
     for (index, file_path) in paths.iter().enumerate() {
+        if is_cancelled() {
+            return Err(CANCELLED_MESSAGE.to_string());
+        }
         if let Some(meta) = describe_file(file_path, extract_content, include_thumbnails) {
             files.push(meta);
         }
@@ -272,11 +302,17 @@ where
             report(value, "Reading files and hashing content");
         }
     }
+    if is_cancelled() {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
 
     if let Some(report) = &progress {
         report(92, "Detecting exact duplicates");
     }
     mark_duplicates(&mut files);
+    if is_cancelled() {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
 
     if let Some(report) = &progress {
         report(100, "Scan complete");
@@ -291,6 +327,7 @@ pub fn scan_directory(
     path: String,
     options: ScanOptions,
 ) -> Result<Vec<FileMeta>, String> {
+    reset_cancel();
     scan_files_with_progress(&path, options, Some(|progress: u32, stage: &str| {
         let _ = app.emit(
             "tidylocal://scan-progress",

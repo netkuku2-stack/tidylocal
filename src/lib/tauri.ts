@@ -6,12 +6,16 @@ import { MOCK_FILES, MOCK_HISTORY } from "@/data/mockData";
 import type {
   AppSettings,
   ApplyChange,
+  ApplyOutcome,
   ApplyResult,
+  ClearHistoryResult,
   CloudKeyStatus,
+  CustomRule,
   FileMeta,
   HistoryRecord,
   IndexReport,
   OllamaSnapshot,
+  RulePackImport,
   ScanOptions,
   ScanProgressEvent,
   SearchOptions,
@@ -133,6 +137,9 @@ function mockSuggestions(): Suggestion[] {
     modifiedAt: file.modifiedAt,
     duplicateGroup: file.duplicateGroup ?? null,
     duplicateOf: file.duplicateOf ?? null,
+    contentPreview: file.contentPreview ?? null,
+    exifDate: file.exifDate ?? null,
+    exifCamera: file.exifCamera ?? null,
   }));
 }
 
@@ -173,27 +180,61 @@ export async function applyChanges(
   if (!isTauri()) {
     const now = new Date().toISOString();
     mockEntrySequence += 1;
-    const entries = changes.map((change, index) => ({
-      id: `mock-entry-${mockEntrySequence}-${index}`,
-      originalName: change.originalPath.split(/[\\/]/).pop() ?? change.suggestedName,
-      originalPath: change.originalPath,
-      newPath: `${change.targetFolder}/${change.suggestedName}`,
-      suggestedName: change.suggestedName,
-      targetFolder: change.targetFolder,
-      movedAt: now,
-    }));
-    const sourceFolder =
-      changes[0]?.originalPath.replace(/[\\/][^\\/]+$/, "") ?? "sample/Downloads";
-    previewHistory().unshift({
-      id: batchId,
-      createdAt: now,
-      sourceFolder,
-      model,
-      filesChanged: entries.length,
-      status: "applied",
-      entries,
+    const outcomes: ApplyOutcome[] = [];
+    const movedEntries: HistoryRecord["entries"] = [];
+    changes.forEach((change, index) => {
+      const originalName =
+        change.originalPath.split(/[\\/]/).pop() ?? change.suggestedName;
+      const folder = change.targetFolder.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (folder === "" && change.suggestedName === originalName) {
+        outcomes.push({
+          originalPath: change.originalPath,
+          newPath: change.originalPath,
+          status: "unchanged",
+          message: "Same folder and name — nothing to change",
+        });
+        return;
+      }
+      const newPath = folder
+        ? `${folder}/${change.suggestedName}`
+        : change.suggestedName;
+      outcomes.push({
+        originalPath: change.originalPath,
+        newPath,
+        status: "applied",
+        message: null,
+      });
+      movedEntries.push({
+        id: `mock-entry-${mockEntrySequence}-${index}`,
+        originalName,
+        originalPath: change.originalPath,
+        newPath,
+        suggestedName: change.suggestedName,
+        targetFolder: change.targetFolder,
+        movedAt: now,
+      });
     });
-    return { batchId, filesChanged: changes.length, skipped: 0, status: "applied" };
+    if (movedEntries.length > 0) {
+      const sourceFolder =
+        changes[0]?.originalPath.replace(/[\\/][^\\/]+$/, "") ?? "sample/Downloads";
+      previewHistory().unshift({
+        id: batchId,
+        createdAt: now,
+        sourceFolder,
+        model,
+        filesChanged: movedEntries.length,
+        status: "applied",
+        entries: movedEntries,
+      });
+    }
+    const appliedCount = movedEntries.length;
+    return {
+      batchId,
+      filesChanged: appliedCount,
+      skipped: 0,
+      status: appliedCount === 0 ? "unchanged" : "applied",
+      outcomes,
+    };
   }
   return invoke<ApplyResult>("apply_changes", {
     root,
@@ -201,6 +242,38 @@ export async function applyChanges(
     changes,
     model,
   });
+}
+
+/** Abort an in-flight scan/analyze operation (AtomicBool token in Rust). */
+export async function cancelOperation(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("cancel_operation");
+}
+
+/** Delete every SQLite history batch and move row. Never touches files on disk. */
+export async function clearHistory(): Promise<ClearHistoryResult> {
+  if (!isTauri()) {
+    const records = previewHistory();
+    const batchesCleared = records.length;
+    const movesCleared = records.reduce((sum, batch) => sum + batch.entries.length, 0);
+    records.splice(0, records.length);
+    return { batchesCleared, movesCleared };
+  }
+  return invoke<ClearHistoryResult>("clear_history");
+}
+
+/** Write custom rules as a portable JSON rule pack (validated in Rust). */
+export async function exportRulePack(path: string, rules: CustomRule[]): Promise<string> {
+  if (!isTauri()) return path;
+  return invoke<string>("export_rule_pack", { path, rules });
+}
+
+/** Read and validate a community rule-pack JSON file in Rust. */
+export async function importRulePack(path: string): Promise<RulePackImport> {
+  if (!isTauri()) {
+    throw new Error("Importing rule packs requires the desktop app");
+  }
+  return invoke<RulePackImport>("import_rule_pack", { path });
 }
 
 export async function undoBatch(batchId: string): Promise<UndoResult> {
@@ -367,7 +440,7 @@ export async function getSystemInfo(): Promise<SystemInfo> {
         : /Linux/i.test(agent)
           ? "linux"
           : "browser";
-    return { os, arch: "browser", appVersion: "0.2.0" };
+    return { os, arch: "browser", appVersion: "0.2.1" };
   }
   return invoke<SystemInfo>("get_system_info");
 }

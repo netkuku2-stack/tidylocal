@@ -182,7 +182,8 @@ pub fn record_pending_batch(
     transaction
         .execute(
             "INSERT INTO batches (id, created_at, source_folder, model, files_changed, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending')
+             ON CONFLICT(id) DO UPDATE SET files_changed = excluded.files_changed, status = 'pending'",
             params![batch_id, now, source_folder, model, moves.len() as i64],
         )
         .map_err(|error| format!("Could not record batch: {error}"))?;
@@ -320,6 +321,39 @@ pub fn count_moves_with_status(path: &Path, batch_id: &str, status: &str) -> Res
             |row| row.get(0),
         )
         .map_err(|error| format!("Could not count batch moves: {error}"))
+}
+
+pub fn count_batch_moves(path: &Path, batch_id: &str) -> Result<i64, String> {
+    let connection = open_at(path)?;
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM moves WHERE batch_id = ?1",
+            params![batch_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("Could not count batch moves: {error}"))
+}
+
+/// Delete every history batch and move row in one transaction. Files on disk
+/// and the local search index are never touched.
+pub fn clear_history_at(path: &Path) -> Result<crate::models::ClearHistoryResult, String> {
+    let mut connection = open_at(path)?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Could not start history clear: {error}"))?;
+    let moves_cleared = transaction
+        .execute("DELETE FROM moves", [])
+        .map_err(|error| format!("Could not clear move log: {error}"))?;
+    let batches_cleared = transaction
+        .execute("DELETE FROM batches", [])
+        .map_err(|error| format!("Could not clear batches: {error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Could not commit history clear: {error}"))?;
+    Ok(crate::models::ClearHistoryResult {
+        batches_cleared,
+        moves_cleared,
+    })
 }
 
 /// Inspect disk state for batches/moves left `pending` by a crash or DB error,
@@ -548,4 +582,129 @@ pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, String> {
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_db(label: &str) -> PathBuf {
+        let unique = format!(
+            "tidylocal-db-{}-{}-{}",
+            label,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        std::env::temp_dir().join(format!("{unique}.db"))
+    }
+
+    fn recorded(original: &str, new_path: &str) -> RecordedMove {
+        RecordedMove {
+            original_path: original.to_string(),
+            new_path: new_path.to_string(),
+            suggested_name: "invoice.pdf".to_string(),
+            target_folder: "Documents".to_string(),
+            created_folders: vec!["/tmp/Documents".to_string()],
+        }
+    }
+
+    #[test]
+    fn record_pending_batch_upserts_a_reused_watch_session_batch() {
+        let path = temp_db("upsert");
+        record_pending_batch(
+            &path,
+            "watch-session",
+            "/tmp",
+            "rules",
+            &[recorded("/tmp/a.pdf", "/tmp/Documents/invoice.pdf")],
+        )
+        .unwrap();
+        update_move_status(&path, "watch-session", "/tmp/a.pdf", "applied", &[]).unwrap();
+        finalize_batch(&path, "watch-session", "applied", 1).unwrap();
+        assert_eq!(count_moves_with_status(&path, "watch-session", "applied").unwrap(), 1);
+
+        // A second file in the same watch session reuses the batch id. The
+        // batch is re-opened as pending while the new move is in flight, and
+        // the earlier applied move stays in the same session.
+        record_pending_batch(
+            &path,
+            "watch-session",
+            "/tmp",
+            "rules",
+            &[recorded("/tmp/b.pdf", "/tmp/Documents/invoice-b.pdf")],
+        )
+        .unwrap();
+        assert_eq!(count_batch_moves(&path, "watch-session").unwrap(), 2);
+        assert_eq!(count_moves_with_status(&path, "watch-session", "applied").unwrap(), 1);
+        let info = batch_info_at(&path, "watch-session").unwrap().unwrap();
+        assert_eq!(info.status, "pending");
+
+        update_move_status(&path, "watch-session", "/tmp/b.pdf", "applied", &[]).unwrap();
+        finalize_batch(&path, "watch-session", "applied", 2).unwrap();
+        let info = batch_info_at(&path, "watch-session").unwrap().unwrap();
+        assert_eq!(info.status, "applied");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn clear_history_deletes_journal_rows_only() {
+        let path = temp_db("clear");
+        // Seed an unrelated setting and an indexed file to prove they survive.
+        {
+            let connection = open_at(&path).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO settings (key, value) VALUES ('app_settings', '{}')",
+                    [],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO indexed_files
+                     (path, name, category, extension, size, modified_at, sha256, extracted_text, indexed_at)
+                     VALUES ('/tmp/keep.txt', 'keep.txt', 'document', 'txt', 4, '2026-01-01', 'abc', 'keep', '2026-01-01')",
+                    [],
+                )
+                .unwrap();
+        }
+        record_pending_batch(
+            &path,
+            "batch-1",
+            "/tmp",
+            "rules",
+            &[
+                recorded("/tmp/a.pdf", "/tmp/Documents/a.pdf"),
+                recorded("/tmp/b.pdf", "/tmp/Documents/b.pdf"),
+            ],
+        )
+        .unwrap();
+        finalize_batch(&path, "batch-1", "applied", 2).unwrap();
+
+        let cleared = clear_history_at(&path).unwrap();
+        assert_eq!(cleared.batches_cleared, 1);
+        assert_eq!(cleared.moves_cleared, 2);
+        assert!(history_at(&path).unwrap().is_empty());
+
+        let connection = open_at(&path).unwrap();
+        let settings: i64 = connection
+            .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+            .unwrap();
+        let indexed: i64 = connection
+            .query_row("SELECT COUNT(*) FROM indexed_files", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(settings, 1, "settings must survive clearing history");
+        assert_eq!(indexed, 1, "search index must survive clearing history");
+
+        // Clearing an already-empty history is a harmless no-op.
+        let again = clear_history_at(&path).unwrap();
+        assert_eq!(again.batches_cleared, 0);
+        assert_eq!(again.moves_cleared, 0);
+
+        let _ = std::fs::remove_file(&path);
+    }
 }

@@ -60,9 +60,12 @@ fn matches_pattern(pattern: &str, name: &str) -> bool {
 }
 
 fn clean_stem(stem: &str) -> String {
+    // Accidental duplicate-suffix spam (" 1 1 1 1", "_1_1", "111111") is
+    // stripped before any keyword/date naming so it never reaches a filename.
+    let without_spam = util::strip_messy_suffix(stem);
     let duplicate = Regex::new(r"(?i)[\s_\-]*\(\d+\)").ok();
     let noise = Regex::new(r"(?i)[\s_\-]*(final|draft|copy|v\d+)").ok();
-    let mut cleaned = stem.to_string();
+    let mut cleaned = without_spam;
     if let Some(pattern) = duplicate {
         cleaned = pattern.replace_all(&cleaned, "").into_owned();
     }
@@ -74,6 +77,38 @@ fn clean_stem(stem: &str) -> String {
         cleaned = pattern.replace_all(&cleaned, " ").into_owned();
     }
     cleaned.trim().to_string()
+}
+
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "m4v", "mpg", "mpeg", "mp3", "wav", "flac",
+    "m4a", "ogg", "aac", "wma", "opus",
+];
+const INSTALLER_EXTENSIONS: &[&str] = &[
+    "exe", "msi", "msix", "appx", "dmg", "pkg", "deb", "rpm", "apk", "appimage",
+];
+const SHEET_EXTENSIONS: &[&str] = &["xls", "xlsx", "xlsm", "ods", "csv", "tsv", "numbers"];
+
+/// Concrete, non-empty destination folder for every file category. Rules and
+/// AI analysis always land files in one of these folders (or a keyword/rule
+/// subfolder) unless the user explicitly chooses "Rename in place".
+pub fn default_folder_for(extension: &str, category: &str) -> &'static str {
+    let ext = extension.to_lowercase();
+    if INSTALLER_EXTENSIONS.contains(&ext.as_str()) {
+        return "Installers";
+    }
+    if MEDIA_EXTENSIONS.contains(&ext.as_str()) {
+        return "Media";
+    }
+    if SHEET_EXTENSIONS.contains(&ext.as_str()) {
+        return "Documents";
+    }
+    match category {
+        "image" => "Images",
+        "code" => "Code",
+        "archive" => "Archives",
+        "pdf" | "document" => "Documents",
+        _ => "Others",
+    }
 }
 
 fn find_date(text: &str) -> Option<String> {
@@ -213,6 +248,9 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                     modified_at: file.modified_at.clone(),
                     duplicate_group: file.duplicate_group.clone(),
                     duplicate_of: file.duplicate_of.clone(),
+                    content_preview: file.content_preview.clone(),
+                    exif_date: file.exif_date.clone(),
+                    exif_camera: file.exif_camera.clone(),
                 };
             }
 
@@ -265,6 +303,9 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                     modified_at: file.modified_at.clone(),
                     duplicate_group: file.duplicate_group.clone(),
                     duplicate_of: file.duplicate_of.clone(),
+                    content_preview: file.content_preview.clone(),
+                    exif_date: file.exif_date.clone(),
+                    exif_camera: file.exif_camera.clone(),
                 };
             }
 
@@ -293,7 +334,15 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                     lower_preview.contains(needle),
                     lower_name.contains(needle),
                 ),
-                None => (String::new(), String::new(), false, false),
+                // Never leave the destination empty: unmatched files still get
+                // a concrete category folder unless the user opted into
+                // "Rename in place" (handled by the caller).
+                None => (
+                    default_folder_for(&extension, &category).to_string(),
+                    String::new(),
+                    false,
+                    false,
+                ),
             };
 
             let suggested_name = util::safe_filename(&if !label.is_empty() {
@@ -360,6 +409,9 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                 modified_at: file.modified_at.clone(),
                 duplicate_group: file.duplicate_group.clone(),
                 duplicate_of: file.duplicate_of.clone(),
+                content_preview: file.content_preview.clone(),
+                exif_date: file.exif_date.clone(),
+                exif_camera: file.exif_camera.clone(),
             }
         })
         .collect()
@@ -506,8 +558,65 @@ mod tests {
     fn extension_only_files_are_classified_without_a_keyword() {
         let result = analyze(&[sample_file("archive.zip", "")], &[]);
         assert_eq!(result[0].category, "archive");
-        assert!(result[0].target_folder.is_empty());
+        assert_eq!(result[0].target_folder, "Archives");
         assert!(result[0].reason.starts_with("Classified by extension"));
+    }
+
+    #[test]
+    fn every_file_gets_a_concrete_default_folder() {
+        let cases = [
+            ("scan_0025.pdf", "Documents"),
+            ("diagram.png", "Images"),
+            ("photo_copy.jpg", "Images"), // keyword 'photo' → Pictures/Photos (below)
+            ("script.py", "Code"),
+            ("data.json", "Code"),
+            ("bundle.7z", "Archives"),
+            ("clip.mp4", "Media"),
+            ("track.mp3", "Media"),
+            ("setup.exe", "Installers"),
+            ("app.msi", "Installers"),
+            ("budget.xlsx", "Documents"),
+            ("cashflow.ods", "Documents"),
+            ("random.bin", "Others"),
+            ("no_extension", "Others"),
+        ];
+        for (name, expected) in cases {
+            let result = analyze(&[sample_file(name, "")], &[]);
+            if name == "photo_copy.jpg" {
+                // Keyword heuristics still take precedence when they match.
+                assert_eq!(result[0].target_folder, "Pictures/Photos");
+                continue;
+            }
+            assert_eq!(
+                result[0].target_folder, expected,
+                "{name} should be sorted into {expected}"
+            );
+            assert!(!result[0].target_folder.is_empty());
+        }
+        assert_eq!(default_folder_for("PNG", "image"), "Images");
+        assert_eq!(default_folder_for("exe", "other"), "Installers");
+        assert_eq!(default_folder_for("xlsx", "other"), "Documents");
+    }
+
+    #[test]
+    fn messy_duplicate_suffix_spam_is_cleaned_from_suggested_names() {
+        let result = analyze(&[sample_file("notes 1 1 1 1 1_1.txt", "")], &[]);
+        assert_eq!(result[0].target_folder, "Documents/Notes");
+        assert!(
+            !result[0].suggested_name.contains("1 1"),
+            "spam suffix survived: {}",
+            result[0].suggested_name
+        );
+        assert!(!result[0].suggested_name.contains("_1"));
+        assert!(result[0].suggested_name.ends_with(".txt"));
+
+        let result = analyze(&[sample_file("scan_0042 111111.pdf", "")], &[]);
+        assert!(
+            !result[0].suggested_name.contains("111111"),
+            "digit-run spam survived: {}",
+            result[0].suggested_name
+        );
+        assert_eq!(result[0].target_folder, "Documents");
     }
 
     #[test]
@@ -565,7 +674,7 @@ mod tests {
         file.exif_date = Some("2026:03:15 10:22:31".into());
         file.exif_camera = Some("Canon EOS R6".into());
         let result = analyze(&[file], &[]);
-        assert_eq!(result[0].target_folder.is_empty(), true);
+        assert_eq!(result[0].target_folder, "Images");
         assert!(!result[0].reason.contains("EXIF"));
     }
 
