@@ -1,16 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent } from "react";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   Check,
   Cloud,
   Cpu,
   Database,
+  Download,
   Plus,
   RotateCcw,
   Server,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Upload,
   Zap,
 } from "lucide-react";
 import { AboutCard } from "@/components/AboutCard";
@@ -18,7 +22,8 @@ import { RulePresetPicker } from "@/components/RulePresetPicker";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Toggle } from "@/components/ui/Toggle";
-import { getDatabasePath } from "@/lib/tauri";
+import { parseRulePackText } from "@/lib/rulePack";
+import { exportRulePack, getDatabasePath, importRulePack } from "@/lib/tauri";
 import { useApp } from "@/store/AppStore";
 import type { AnalysisMode } from "@/types";
 
@@ -47,6 +52,9 @@ export function SettingsPage() {
     addRule,
     toggleRule,
     removeRule,
+    addImportedRules,
+    notify,
+    isNative,
     ollama,
     setActiveModel,
     refreshOllama,
@@ -61,6 +69,9 @@ export function SettingsPage() {
   const [ruleName, setRuleName] = useState("");
   const [ruleMatch, setRuleMatch] = useState("");
   const [ruleDestination, setRuleDestination] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const browserFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void getDatabasePath().then(setDatabasePath);
@@ -86,6 +97,97 @@ export function SettingsPage() {
     setRuleName("");
     setRuleMatch("");
     setRuleDestination("");
+  };
+
+  const errorText = (error: unknown) =>
+    error instanceof Error ? error.message : String(error);
+
+  const handleExportRules = async () => {
+    const rules = settings.customRules;
+    if (rules.length === 0) {
+      notify("No custom rules to export yet.", "info");
+      return;
+    }
+    setExporting(true);
+    try {
+      if (isNative) {
+        const target = await save({
+          title: "Export TidyLocal rule pack",
+          defaultPath: "tidylocal-rule-pack.json",
+          filters: [{ name: "TidyLocal rule pack", extensions: ["json"] }],
+        });
+        if (!target) return;
+        const savedPath = await exportRulePack(target, rules);
+        notify(
+          `Exported ${rules.length} rule${rules.length === 1 ? "" : "s"} to ${savedPath}.`,
+        );
+      } else {
+        const blob = new Blob(
+          [
+            JSON.stringify(
+              {
+                tidylocalRulePack: 1,
+                exportedAt: new Date().toISOString(),
+                rules,
+              },
+              null,
+              2,
+            ),
+          ],
+          { type: "application/json" },
+        );
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "tidylocal-rule-pack.json";
+        link.click();
+        URL.revokeObjectURL(url);
+        notify(
+          `Exported ${rules.length} rule${rules.length === 1 ? "" : "s"} (browser preview download).`,
+        );
+      }
+    } catch (error) {
+      notify(`Could not export rule pack: ${errorText(error)}`, "info");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportRules = async () => {
+    if (!isNative) {
+      browserFileRef.current?.click();
+      return;
+    }
+    try {
+      const picked = await open({
+        title: "Import TidyLocal rule pack",
+        multiple: false,
+        filters: [{ name: "TidyLocal rule pack", extensions: ["json"] }],
+      });
+      if (!picked || typeof picked !== "string") return;
+      setImporting(true);
+      const result = await importRulePack(picked);
+      addImportedRules(result.rules, result.skipped);
+    } catch (error) {
+      notify(`Could not import rule pack: ${errorText(error)}`, "info");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleBrowserFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setImporting(true);
+    try {
+      const result = parseRulePackText(await file.text());
+      addImportedRules(result.rules, result.skipped);
+    } catch (error) {
+      notify(`Could not import rule pack: ${errorText(error)}`, "info");
+    } finally {
+      setImporting(false);
+    }
   };
 
   return (
@@ -317,6 +419,20 @@ export function SettingsPage() {
             </div>
             <div className="flex items-center justify-between gap-4 py-3">
               <div>
+                <p className="text-[12.5px] font-medium text-ink">Rename in place</p>
+                <p className="mt-0.5 text-[11px] text-ink-3">
+                  Keep every file in its current folder and only apply suggested names.
+                  Off: every suggestion gets a concrete category folder.
+                </p>
+              </div>
+              <Toggle
+                checked={settings.renameInPlace}
+                onChange={(next) => updateSettings({ renameInPlace: next })}
+                label="Toggle rename in place"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
                 <p className="text-[12.5px] font-medium text-ink">Recursive scanning</p>
                 <p className="mt-0.5 text-[11px] text-ink-3">
                   Include subfolders; hidden and system files are always skipped.
@@ -376,7 +492,7 @@ export function SettingsPage() {
         </section>
 
         <section className="tl-card p-5">
-          <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="grid h-9 w-9 place-items-center rounded-lg bg-surface-2 text-ink-2">
                 <ShieldCheck size={17} />
@@ -388,7 +504,41 @@ export function SettingsPage() {
                 </p>
               </div>
             </div>
-            <Badge>{settings.customRules.length} rules</Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge>{settings.customRules.length} rules</Badge>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void handleImportRules()}
+                loading={importing}
+                icon={!importing ? <Upload size={12} /> : undefined}
+                title="Import a community rule pack (.json) with validation"
+              >
+                Import pack
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void handleExportRules()}
+                loading={exporting}
+                disabled={settings.customRules.length === 0}
+                icon={!exporting ? <Download size={12} /> : undefined}
+                title={
+                  settings.customRules.length === 0
+                    ? "Add or import rules before exporting"
+                    : "Export your custom rules as a portable .json rule pack"
+                }
+              >
+                Export .json
+              </Button>
+              <input
+                ref={browserFileRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(event) => void handleBrowserFile(event)}
+              />
+            </div>
           </div>
 
           <div className="mb-5 rounded-xl border border-line bg-surface-2/40 p-3.5">

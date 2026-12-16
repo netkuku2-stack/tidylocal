@@ -175,6 +175,7 @@ fn analysis_options(args: &PreviewArgs) -> AnalysisOptions {
             .unwrap_or_else(|| "gpt-4o-mini".to_string()),
         custom_rules: args.custom_rules.clone(),
         mode,
+        rename_in_place: false,
     }
 }
 

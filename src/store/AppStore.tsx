@@ -11,11 +11,14 @@ import type { ReactNode } from "react";
 import { DEFAULT_SETTINGS, MOCK_OLLAMA, MOCK_WATCH_EVENTS } from "@/data/mockData";
 import { presetToRules } from "@/data/rulePresets";
 import type { RulePreset } from "@/data/rulePresets";
+import { isNoChangeRow } from "@/lib/organize";
 import {
   analyzeFiles,
   applyChanges as invokeApplyChanges,
+  cancelOperation as invokeCancelOperation,
   checkOllamaStatus,
   clearCloudApiKey as invokeClearCloudApiKey,
+  clearHistory as invokeClearHistory,
   getHistory,
   getWatchStatus,
   loadSettings,
@@ -84,6 +87,11 @@ interface AppStoreValue {
   allSelected: boolean;
   toggleFile: (id: string) => void;
   toggleAll: () => void;
+  /** Inline edits from the preview table (suggested name / target folder). */
+  updateFile: (
+    id: string,
+    patch: Partial<Pick<FileAnalysisItem, "suggestedName" | "targetFolder">>,
+  ) => void;
   trashDuplicates: () => Promise<void>;
 
   scanStatus: ScanStatus;
@@ -91,11 +99,18 @@ interface AppStoreValue {
   scanStage: string;
   /** Optional folder override lets the onboarding test-scan run immediately. */
   startScan: (folderOverride?: string) => Promise<void>;
+  /** Abort an in-flight scan/analyze via the Rust cancellation token. */
+  cancelOperation: () => Promise<void>;
+  /** Reset the workspace back to the drop zone. */
+  clearWorkspace: () => void;
 
   applyChanges: () => Promise<void>;
   history: HistoryBatch[];
   refreshHistory: () => Promise<void>;
   undoBatch: (id: string) => Promise<void>;
+  /** Delete SQLite history rows only — never touches files on disk. */
+  clearHistory: () => Promise<void>;
+  addImportedRules: (rules: CustomRule[], skipped: number) => void;
 
   watching: boolean;
   watchStatus: WatchStatus;
@@ -110,6 +125,7 @@ interface AppStoreValue {
 
   toast: Toast | null;
   dismissToast: () => void;
+  notify: (message: string, tone?: Toast["tone"]) => void;
 }
 
 const AppStoreContext = createContext<AppStoreValue | null>(null);
@@ -402,6 +418,47 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setSelectedIds(allSelected ? new Set() : new Set(files.map((file) => file.id)));
   }, [allSelected, files]);
 
+  const updateFile = useCallback(
+    (
+      id: string,
+      patch: Partial<Pick<FileAnalysisItem, "suggestedName" | "targetFolder">>,
+    ) => {
+      const applyPatch = (file: FileAnalysisItem): FileAnalysisItem => {
+        const next = { ...file, ...patch };
+        if (patch.suggestedName !== undefined) {
+          next.suggestedName = patch.suggestedName.trim() || file.suggestedName;
+        }
+        if (patch.targetFolder !== undefined) {
+          next.targetFolder = patch.targetFolder.trim();
+        }
+        return next;
+      };
+      setFiles((previous) =>
+        previous.map((file) => (file.id === id ? applyPatch(file) : file)),
+      );
+      setSelectedIds((previous) => {
+        const current = files.find((file) => file.id === id);
+        if (!current) return previous;
+        const updated = applyPatch(current);
+        const wasNoChange = isNoChangeRow(current, selectedFolder);
+        const nowNoChange = isNoChangeRow(updated, selectedFolder);
+        if (nowNoChange) {
+          if (!previous.has(id)) return previous;
+          const next = new Set(previous);
+          next.delete(id);
+          return next;
+        }
+        if (wasNoChange && !previous.has(id) && current.status === "pending") {
+          const next = new Set(previous);
+          next.add(id);
+          return next;
+        }
+        return previous;
+      });
+    },
+    [files, selectedFolder],
+  );
+
   const duplicateCount = files.filter((file) => file.duplicateOf).length;
 
   const trashDuplicates = useCallback(async () => {
@@ -460,6 +517,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         cloudEndpoint: settings.cloudEndpoint,
         cloudModel: settings.cloudModel,
         customRules: settings.customRules,
+        renameInPlace: settings.renameInPlace,
       });
 
       const items: FileAnalysisItem[] = suggestions.map((suggestion) => ({
@@ -476,28 +534,80 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         modifiedAt: suggestion.modifiedAt,
         duplicateGroup: suggestion.duplicateGroup ?? null,
         duplicateOf: suggestion.duplicateOf ?? null,
+        contentPreview: suggestion.contentPreview ?? null,
+        exifDate: suggestion.exifDate ?? null,
+        exifCamera: suggestion.exifCamera ?? null,
+        applyMessage: null,
       }));
 
+      // No-op rows (file already at its destination) start unchecked so Apply
+      // only touches files that will really change.
+      const actionable = items.filter(
+        (item) => !isNoChangeRow(item, target ?? null),
+      );
+      const noChangeCount = items.length - actionable.length;
+
       setFiles(items);
-      setSelectedIds(new Set(items.map((item) => item.id)));
+      setSelectedIds(new Set(actionable.map((item) => item.id)));
       setScanProgress(100);
       setScanStage("Preview ready");
       setScanStatus("complete");
       notify(
         `${items.length} suggestions ready to review${
+          noChangeCount > 0 ? ` · ${noChangeCount} already in place` : ""
+        }${
           items.some((item) => item.duplicateOf)
             ? ` · ${items.filter((item) => item.duplicateOf).length} duplicate(s) found`
             : ""
         }.`,
       );
     } catch (error) {
-      setScanStatus("complete");
-      setScanProgress(0);
-      notify(`Scan failed: ${errorMessage(error)}`, "info");
+      const message = errorMessage(error);
+      if (/cancel/i.test(message)) {
+        setScanStatus("idle");
+        setScanProgress(0);
+        setScanStage("");
+        setFiles([]);
+        setSelectedIds(new Set());
+        notify("Scan cancelled. Choose a folder whenever you are ready.", "info");
+      } else {
+        setScanStatus("complete");
+        setScanProgress(0);
+        setScanStage("");
+        notify(`Scan failed: ${message}`, "info");
+      }
     } finally {
       unlisten?.();
     }
   }, [isNative, selectedFolder, settings, ollama.activeModel, notify]);
+
+  const cancelOperation = useCallback(async () => {
+    if (!isNative) {
+      setScanStatus("idle");
+      setScanProgress(0);
+      setScanStage("");
+      setFiles([]);
+      setSelectedIds(new Set());
+      notify("Scan cancelled.", "info");
+      return;
+    }
+    setScanStage("Cancelling…");
+    try {
+      await invokeCancelOperation();
+    } catch (error) {
+      notify(`Could not cancel the operation: ${errorMessage(error)}`, "info");
+    }
+  }, [isNative, notify]);
+
+  const clearWorkspace = useCallback(() => {
+    setFiles([]);
+    setSelectedIds(new Set());
+    setScanStatus("idle");
+    setScanProgress(0);
+    setScanStage("");
+    setSelectedFolder(null);
+    notify("Workspace cleared — choose a folder to start again.", "info");
+  }, [notify]);
 
   const applyChanges = useCallback(async () => {
     const chosen = files.filter((file) => selectedIds.has(file.id));
@@ -523,22 +633,76 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         model,
       );
 
+      const outcomes = result.outcomes ?? [];
+      const outcomeByPath = new Map(outcomes.map((outcome) => [outcome.originalPath, outcome]));
+
+      setFiles((previous) =>
+        previous.map((file) => {
+          if (!selectedIds.has(file.id)) return file;
+          const outcome = outcomeByPath.get(file.originalPath);
+          if (!outcome) return file;
+          if (outcome.status === "applied") {
+            return { ...file, status: "applied", applyMessage: null };
+          }
+          if (outcome.status === "unchanged") {
+            return {
+              ...file,
+              status: "unchanged",
+              applyMessage: outcome.message ?? "Already in place",
+            };
+          }
+          return {
+            ...file,
+            status: "failed",
+            applyMessage: outcome.message ?? "Could not be applied",
+          };
+        }),
+      );
+
+      // Only rows that failed or were skipped stay selected for a retry.
+      const retryIds = new Set(
+        [...selectedIds].filter((id) => {
+          const file = files.find((item) => item.id === id);
+          const outcome = file ? outcomeByPath.get(file.originalPath) : undefined;
+          return outcome?.status === "failed" || outcome?.status === "skipped";
+        }),
+      );
+      setSelectedIds(retryIds);
+
+      const appliedCount = outcomes.filter((outcome) => outcome.status === "applied").length;
+      const unchangedCount = outcomes.filter((outcome) => outcome.status === "unchanged").length;
+      const notApplied = outcomes.filter(
+        (outcome) => outcome.status === "failed" || outcome.status === "skipped",
+      ).length;
+
+      await refreshHistory();
+      if (appliedCount === 0 && unchangedCount > 0 && notApplied === 0) {
+        notify("No files changed — every selected row is already in place.", "info");
+      } else if (appliedCount === 0) {
+        notify(
+          `No files were changed${notApplied > 0 ? ` — ${notApplied} row${notApplied === 1 ? "" : "s"} could not be applied` : ""}.`,
+          "info",
+        );
+      } else {
+        const parts = [
+          `${appliedCount} file${appliedCount === 1 ? "" : "s"} organized`,
+        ];
+        if (unchangedCount > 0) parts.push(`${unchangedCount} already in place`);
+        if (notApplied > 0) parts.push(`${notApplied} need${notApplied === 1 ? "s" : ""} attention`);
+        notify(`${parts.join(" · ")}. Undo is available in History.`);
+      }
+    } catch (error) {
+      const message = errorMessage(error);
       setFiles((previous) =>
         previous.map((file) =>
-          selectedIds.has(file.id) ? { ...file, status: "applied" } : file,
+          selectedIds.has(file.id)
+            ? { ...file, status: "failed", applyMessage: message }
+            : file,
         ),
       );
-      setSelectedIds(new Set());
-      await refreshHistory();
-      notify(
-        `${result.filesChanged} files organized${
-          result.skipped > 0 ? `, ${result.skipped} skipped` : ""
-        }. Undo is available in History.`,
-      );
-    } catch (error) {
-      notify(`Apply failed: ${errorMessage(error)}`, "info");
+      notify(`Apply failed: ${message}`, "info");
     }
-  }, [files, selectedIds, selectedFolder, isNative, settings.analysisMode, ollama.activeModel, refreshHistory, notify]);
+  }, [files, selectedIds, selectedFolder, isNative, settings.analysisMode, settings.cloudModel, ollama.activeModel, refreshHistory, notify]);
 
   const undoBatch = useCallback(
     async (id: string) => {
@@ -562,6 +726,39 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
     },
     [refreshHistory, notify],
+  );
+
+  const clearHistory = useCallback(async () => {
+    try {
+      const result = await invokeClearHistory();
+      setHistory([]);
+      await refreshHistory();
+      notify(
+        `History cleared — ${result.batchesCleared} batch${result.batchesCleared === 1 ? "" : "es"} and ${result.movesCleared} move record${result.movesCleared === 1 ? "" : "s"} removed. Files on disk were not touched.`,
+        "info",
+      );
+    } catch (error) {
+      notify(`Could not clear history: ${errorMessage(error)}`, "info");
+    }
+  }, [refreshHistory, notify]);
+
+  const addImportedRules = useCallback(
+    (rules: CustomRule[], skipped: number) => {
+      if (rules.length === 0) return;
+      setSettings((previous) => ({
+        ...previous,
+        customRules: [...previous.customRules, ...rules],
+      }));
+      notify(
+        `${rules.length} rule${rules.length === 1 ? "" : "s"} imported${
+          skipped > 0
+            ? ` · ${skipped} invalid entr${skipped === 1 ? "y" : "ies"} skipped`
+            : ""
+        }.`,
+        skipped > 0 ? "info" : "success",
+      );
+    },
+    [notify],
   );
 
   const saveCloudApiKey = useCallback(
@@ -767,15 +964,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       allSelected,
       toggleFile,
       toggleAll,
+      updateFile,
       trashDuplicates,
       scanStatus,
       scanProgress,
       scanStage,
       startScan,
+      cancelOperation,
+      clearWorkspace,
       applyChanges,
       history,
       refreshHistory,
       undoBatch,
+      clearHistory,
+      addImportedRules,
       watching: settings.autoStartWatch,
       watchStatus,
       watchEvents,
@@ -787,6 +989,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       clearCloudApiKey,
       toast,
       dismissToast: () => setToast(null),
+      notify,
     }),
     [
       activePage,
@@ -806,15 +1009,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       allSelected,
       toggleFile,
       toggleAll,
+      updateFile,
       trashDuplicates,
       scanStatus,
       scanProgress,
       scanStage,
       startScan,
+      cancelOperation,
+      clearWorkspace,
       applyChanges,
       history,
       refreshHistory,
       undoBatch,
+      clearHistory,
+      addImportedRules,
       watchStatus,
       watchEvents,
       setWatching,
@@ -824,6 +1032,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       saveCloudApiKey,
       clearCloudApiKey,
       toast,
+      notify,
     ],
   );
 

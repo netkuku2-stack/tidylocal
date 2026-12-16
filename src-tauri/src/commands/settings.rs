@@ -6,11 +6,13 @@ use tauri::AppHandle;
 
 use crate::{
     db,
-    models::{AppSettingsSnapshot, CloudKeyStatus},
+    models::{AnalysisRule, AppSettingsSnapshot, CloudKeyStatus, RulePackImport},
     secrets,
 };
 
 const SETTINGS_KEY: &str = "app_settings";
+/// Rule packs are tiny JSON files; anything bigger is rejected outright.
+const MAX_RULE_PACK_BYTES: u64 = 512 * 1024;
 
 /// Strip keychain-derived fields and any legacy plaintext key before writing.
 fn sanitized_settings_json(settings: &AppSettingsSnapshot) -> Result<String, String> {
@@ -98,6 +100,119 @@ pub fn save_cloud_api_key(key: String) -> Result<CloudKeyStatus, String> {
     Ok(secrets::key_status())
 }
 
+/// Export the user's custom rules as a portable community rule-pack JSON file.
+#[tauri::command(async)]
+pub fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String, String> {
+    let target = path.trim();
+    if target.is_empty() {
+        return Err("Choose where to save the rule pack".to_string());
+    }
+    let target_path = std::path::Path::new(target);
+    let has_json_extension = target_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+    if !has_json_extension {
+        return Err("Rule packs must be saved as .json files".to_string());
+    }
+    let payload = json!({
+        "tidylocalRulePack": 1,
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "rules": rules,
+    });
+    let text = serde_json::to_string_pretty(&payload)
+        .map_err(|error| format!("Could not serialize rule pack: {error}"))?;
+    std::fs::write(target_path, text).map_err(|error| format!("Could not write rule pack: {error}"))?;
+    Ok(target.to_string())
+}
+
+/// Import a community rule pack. Every rule is validated before it is
+/// returned: destinations must be safe relative folders, patterns non-empty.
+#[tauri::command(async)]
+pub fn import_rule_pack(path: String) -> Result<RulePackImport, String> {
+    let target = path.trim();
+    if target.is_empty() {
+        return Err("Choose a rule pack file to import".to_string());
+    }
+    let metadata = std::fs::metadata(target).map_err(|error| format!("Could not open rule pack: {error}"))?;
+    if !metadata.is_file() {
+        return Err("Rule pack must be a file".to_string());
+    }
+    if metadata.len() > MAX_RULE_PACK_BYTES {
+        return Err("Rule pack is larger than 512 KB".to_string());
+    }
+    let raw = std::fs::read_to_string(target).map_err(|error| format!("Could not read rule pack: {error}"))?;
+    let value: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Rule pack is not valid JSON".to_string())?;
+    let items = value
+        .get("rules")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| value.as_array().cloned())
+        .ok_or_else(|| "Rule pack must be a JSON array or an object with a \"rules\" array".to_string())?;
+
+    let mut rules = Vec::new();
+    let mut skipped = 0usize;
+    for item in items {
+        let name: String = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(60)
+            .collect();
+        let pattern = match item
+            .get("match")
+            .or_else(|| item.get("matchPattern"))
+            .or_else(|| item.get("pattern"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+        {
+            Some(pattern) if !pattern.is_empty() => pattern.chars().take(120).collect::<String>(),
+            _ => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let destination_raw = match item
+            .get("destination")
+            .or_else(|| item.get("targetFolder"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+        {
+            Some(destination) => destination,
+            None => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let components = match crate::util::validate_relative_folder(destination_raw, false) {
+            Ok(components) if !components.is_empty() => components,
+            _ => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        rules.push(AnalysisRule {
+            id: format!("import-{}", uuid::Uuid::new_v4()),
+            name: if name.is_empty() {
+                format!("Rule {}", rules.len() + 1)
+            } else {
+                name
+            },
+            enabled,
+            match_pattern: pattern,
+            destination: components.join("/"),
+        });
+    }
+    if rules.is_empty() {
+        return Err("No valid rules found in this pack".to_string());
+    }
+    Ok(RulePackImport { rules, skipped })
+}
+
 /// Delete the cloud API key from the OS keychain.
 #[tauri::command(async)]
 pub fn clear_cloud_api_key() -> Result<CloudKeyStatus, String> {
@@ -106,4 +221,114 @@ pub fn clear_cloud_api_key() -> Result<CloudKeyStatus, String> {
         has_cloud_api_key: false,
         cloud_api_key_masked: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::AnalysisRule;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_json(label: &str) -> std::path::PathBuf {
+        let unique = format!(
+            "tidylocal-pack-{}-{}-{}",
+            label,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        std::env::temp_dir().join(format!("{unique}.json"))
+    }
+
+    fn rule(name: &str, pattern: &str, destination: &str) -> AnalysisRule {
+        AnalysisRule {
+            id: format!("rule-{name}"),
+            name: name.to_string(),
+            enabled: true,
+            match_pattern: pattern.to_string(),
+            destination: destination.to_string(),
+        }
+    }
+
+    #[test]
+    fn exported_rule_pack_round_trips_through_import_with_validation() {
+        let path = temp_json("roundtrip");
+        let path_string = path.to_string_lossy().into_owned();
+        let saved = export_rule_pack(
+            path_string.clone(),
+            vec![
+                rule("Invoices", "*.pdf", "Documents/Invoices"),
+                rule("Screenshots", "screenshot*", "Pictures/Screenshots"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(saved, path_string);
+
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw.get("tidylocalRulePack").and_then(Value::as_u64), Some(1));
+        assert!(raw.get("exportedAt").and_then(Value::as_str).is_some());
+        assert_eq!(raw["rules"].as_array().unwrap().len(), 2);
+
+        let imported = import_rule_pack(path_string).unwrap();
+        assert_eq!(imported.skipped, 0);
+        assert_eq!(imported.rules.len(), 2);
+        assert_eq!(imported.rules[0].name, "Invoices");
+        assert_eq!(imported.rules[0].match_pattern, "*.pdf");
+        assert_eq!(imported.rules[0].destination, "Documents/Invoices");
+        assert!(imported.rules[0].enabled);
+        assert!(imported.rules[0].id.starts_with("import-"));
+        assert_ne!(imported.rules[0].id, imported.rules[1].id);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_accepts_bare_arrays_and_skips_unsafe_or_incomplete_entries() {
+        let path = temp_json("validation");
+        let pack = json!([
+            {"name": "Good", "match": "*.docx", "destination": "Documents/Work"},
+            {"name": "Traversal", "match": "*.exe", "destination": "../escape"},
+            {"name": "Absolute", "match": "*.exe", "destination": "D:/Sorted"},
+            {"name": "Empty dest", "match": "*.exe", "destination": ""},
+            {"match": "", "destination": "Documents"},
+            {"name": "Pattern only", "match": "*.png"},
+            {"name": "Folder variant", "matchPattern": "*.log", "targetFolder": "Logs/Apps", "enabled": false}
+        ]);
+        std::fs::write(&path, serde_json::to_string(&pack).unwrap()).unwrap();
+
+        let imported = import_rule_pack(path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(imported.rules.len(), 2);
+        assert_eq!(imported.skipped, 5);
+        assert_eq!(imported.rules[0].name, "Good");
+        assert_eq!(imported.rules[1].name, "Folder variant");
+        assert_eq!(imported.rules[1].match_pattern, "*.log");
+        assert_eq!(imported.rules[1].destination, "Logs/Apps");
+        assert!(!imported.rules[1].enabled);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rule_pack_export_and_import_reject_bad_inputs() {
+        assert!(export_rule_pack("rule-pack.txt".into(), vec![]).is_err());
+        assert!(export_rule_pack("   ".into(), vec![]).is_err());
+        assert!(import_rule_pack("   ".into()).is_err());
+
+        let missing = temp_json("missing");
+        assert!(import_rule_pack(missing.to_string_lossy().into_owned()).is_err());
+
+        let bad = temp_json("badjson");
+        std::fs::write(&bad, "not json").unwrap();
+        assert!(import_rule_pack(bad.to_string_lossy().into_owned()).is_err());
+
+        let empty = temp_json("empty");
+        std::fs::write(&empty, r#"{"rules": []}"#).unwrap();
+        let error = import_rule_pack(empty.to_string_lossy().into_owned()).unwrap_err();
+        assert!(error.contains("No valid rules"));
+
+        let _ = std::fs::remove_file(&bad);
+        let _ = std::fs::remove_file(&empty);
+    }
 }

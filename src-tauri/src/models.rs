@@ -56,6 +56,11 @@ pub struct AnalysisOptions {
     pub cloud_endpoint: String,
     pub cloud_model: String,
     pub custom_rules: Vec<AnalysisRule>,
+    /// Explicit user choice: keep every file in its current folder and only
+    /// apply the suggested name. When false every suggestion gets a concrete
+    /// category folder.
+    #[serde(default)]
+    pub rename_in_place: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +78,10 @@ pub struct Suggestion {
     pub modified_at: String,
     pub duplicate_group: Option<String>,
     pub duplicate_of: Option<String>,
+    /// Extracted text preview used by the lightweight Peek popover.
+    pub content_preview: Option<String>,
+    pub exif_date: Option<String>,
+    pub exif_camera: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,6 +92,18 @@ pub struct ApplyChange {
     pub target_folder: String,
 }
 
+/// Per-file result reported by `apply_changes`. The UI marks a row as Applied
+/// only when that exact file was actually moved or renamed on disk.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyOutcome {
+    pub original_path: String,
+    pub new_path: Option<String>,
+    /// applied | unchanged | skipped | failed
+    pub status: String,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyResult {
@@ -91,6 +112,24 @@ pub struct ApplyResult {
     pub skipped: usize,
     /// `applied` when every selected file moved, `partial` otherwise.
     pub status: String,
+    pub outcomes: Vec<ApplyOutcome>,
+}
+
+/// Validated rules imported from a community rule-pack JSON file.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RulePackImport {
+    pub rules: Vec<AnalysisRule>,
+    /// Entries rejected by validation (bad pattern or unsafe destination).
+    pub skipped: usize,
+}
+
+/// Result of clearing the local undo journal. Files on disk are never touched.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearHistoryResult {
+    pub batches_cleared: usize,
+    pub moves_cleared: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -200,6 +239,10 @@ pub struct AppSettingsSnapshot {
     pub watch_auto_apply: bool,
     /// The first-run welcome modal is shown until this is true.
     pub has_completed_onboarding: bool,
+    /// When true, analysis keeps files in their current folder and only
+    /// renames them ("Rename in place"). Default is false: concrete folders.
+    #[serde(default)]
+    pub rename_in_place: bool,
     /// Whether an API key is stored in the OS keychain (never the key itself).
     #[serde(default)]
     pub has_cloud_api_key: bool,
@@ -226,6 +269,7 @@ impl Default for AppSettingsSnapshot {
             minimize_to_tray: true,
             watch_auto_apply: true,
             has_completed_onboarding: false,
+            rename_in_place: false,
             has_cloud_api_key: false,
             cloud_api_key_masked: None,
         }
@@ -250,6 +294,7 @@ impl AppSettingsSnapshot {
             cloud_endpoint: self.cloud_endpoint.clone(),
             cloud_model: self.cloud_model.clone(),
             custom_rules: self.custom_rules.clone(),
+            rename_in_place: self.rename_in_place,
         }
     }
 }

@@ -7,7 +7,13 @@ export type PageId = "organize" | "search" | "watch" | "history" | "settings";
 
 export type FileCategory = "pdf" | "image" | "document" | "archive" | "code" | "other";
 
-export type SuggestionStatus = "pending" | "approved" | "skipped" | "applied";
+export type SuggestionStatus =
+  | "pending"
+  | "approved"
+  | "skipped"
+  | "applied"
+  | "unchanged"
+  | "failed";
 
 export type AnalysisMode = "rules" | "ollama" | "cloud";
 
@@ -28,6 +34,14 @@ export interface FileAnalysisItem {
   duplicateGroup: string | null;
   /** Path of the kept original; non-null only on the disposable copies. */
   duplicateOf: string | null;
+  /** Extracted text snippet shown by the lightweight Peek popover. */
+  contentPreview?: string | null;
+  /** EXIF capture date (raw `YYYY:MM:DD HH:MM:SS`) when present. */
+  exifDate?: string | null;
+  /** EXIF camera make/model when present. */
+  exifCamera?: string | null;
+  /** Last apply outcome returned by the backend for this row. */
+  applyMessage?: string | null;
 }
 
 /** Raw metadata returned by `scan_directory`. */
@@ -62,6 +76,8 @@ export interface AnalysisOptions {
   cloudEndpoint: string;
   cloudModel: string;
   customRules: CustomRule[];
+  /** Keep every file in its current folder and only apply suggested names. */
+  renameInPlace?: boolean;
 }
 
 export interface Suggestion {
@@ -77,6 +93,9 @@ export interface Suggestion {
   modifiedAt: string;
   duplicateGroup: string | null;
   duplicateOf: string | null;
+  contentPreview: string | null;
+  exifDate: string | null;
+  exifCamera: string | null;
 }
 
 export interface ApplyChange {
@@ -85,11 +104,32 @@ export interface ApplyChange {
   targetFolder: string;
 }
 
+/** Per-file result from `apply_changes`. Only `applied` really moved on disk. */
+export interface ApplyOutcome {
+  originalPath: string;
+  newPath: string | null;
+  status: "applied" | "unchanged" | "skipped" | "failed";
+  message: string | null;
+}
+
 export interface ApplyResult {
   batchId: string;
   filesChanged: number;
   skipped: number;
   status: string;
+  outcomes: ApplyOutcome[];
+}
+
+/** Validated community rule pack returned by `import_rule_pack`. */
+export interface RulePackImport {
+  rules: CustomRule[];
+  skipped: number;
+}
+
+/** Result of deleting the local SQLite history journal. Files are untouched. */
+export interface ClearHistoryResult {
+  batchesCleared: number;
+  movesCleared: number;
 }
 
 export interface UndoOutcome {
@@ -218,6 +258,8 @@ export interface AppSettings {
   watchAutoApply: boolean;
   /** Drives the first-run welcome modal; persisted with all other settings. */
   hasCompletedOnboarding: boolean;
+  /** Explicit user choice: rename in place instead of moving into folders. */
+  renameInPlace: boolean;
 }
 
 /** Live watcher event emitted from Rust on `tidylocal://watch-event`. */

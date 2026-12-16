@@ -20,13 +20,15 @@ use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use commands::{
     analyze::analyze_files,
     files::{
-        apply_changes, get_database_path, get_history, move_duplicates_to_trash, undo_batch,
+        apply_changes, clear_history, get_database_path, get_history, move_duplicates_to_trash,
+        undo_batch,
     },
     ollama::check_ollama_status,
-    scan::scan_directory,
+    scan::{cancel_operation, scan_directory},
     search::{index_folder, open_indexed_file, search_files},
     settings::{
-        clear_cloud_api_key, load_settings, save_cloud_api_key, save_settings,
+        clear_cloud_api_key, export_rule_pack, import_rule_pack, load_settings,
+        save_cloud_api_key, save_settings,
     },
     system::get_system_info,
     watch::{get_watch_status, start_watch, stop_watch},
@@ -42,14 +44,18 @@ pub fn run() {
         .manage(WatchState::default())
         .invoke_handler(tauri::generate_handler![
             scan_directory,
+            cancel_operation,
             analyze_files,
             check_ollama_status,
             apply_changes,
             undo_batch,
             get_history,
+            clear_history,
             get_database_path,
             load_settings,
             save_settings,
+            export_rule_pack,
+            import_rule_pack,
             save_cloud_api_key,
             clear_cloud_api_key,
             start_watch,

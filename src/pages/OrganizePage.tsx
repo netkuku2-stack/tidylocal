@@ -6,7 +6,9 @@ import {
   List,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { RulePresetPicker } from "@/components/RulePresetPicker";
 import { Badge } from "@/components/ui/Badge";
@@ -35,6 +37,8 @@ export function OrganizePage() {
   const {
     scanStatus,
     startScan,
+    cancelOperation,
+    clearWorkspace,
     applyChanges,
     files,
     selectedCount,
@@ -160,20 +164,45 @@ export function OrganizePage() {
                   Folder Tree View
                 </button>
               </div>
-              <Button
-                variant="secondary"
-                onClick={() => void startScan()}
-                disabled={scanning}
-                loading={scanning}
-                icon={!scanning ? <Sparkles size={15} /> : undefined}
-              >
-                Scan &amp; Analyze with AI
-              </Button>
+              {scanning ? (
+                <Button
+                  variant="danger"
+                  onClick={() => void cancelOperation()}
+                  icon={<Square size={12} strokeWidth={3} />}
+                >
+                  Cancel scan
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={() => void startScan()}
+                    icon={<Sparkles size={15} />}
+                  >
+                    Scan &amp; Analyze with AI
+                  </Button>
+                  {files.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      onClick={clearWorkspace}
+                      icon={<X size={14} />}
+                      title="Clear the workspace and return to the drop zone"
+                    >
+                      Clear
+                    </Button>
+                  )}
+                </>
+              )}
               <Button
                 variant="primary"
                 onClick={applyChanges}
                 disabled={!canApply}
                 icon={<FolderCheck size={15} />}
+                title={
+                  selectedCount === 0
+                    ? "Select at least one row that will change"
+                    : "Move and rename the selected files"
+                }
               >
                 Apply Changes
                 {selectedCount > 0 ? ` (${selectedCount})` : ""}

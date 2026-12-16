@@ -51,10 +51,35 @@ pub async fn analyze_files(
     files: Vec<FileMeta>,
     options: AnalysisOptions,
 ) -> Result<Vec<Suggestion>, String> {
-    match options.mode.as_str() {
-        "ollama" => analyze_ollama(&files, &options).await,
-        "cloud" => analyze_cloud(&files, &options).await,
-        _ => Ok(rules::analyze(&files, &options.custom_rules)),
+    // A cancel pressed during the scan phase is consumed here once so it does
+    // not leak into later operations (e.g. Watch Mode).
+    if crate::commands::scan::is_cancelled() {
+        crate::commands::scan::reset_cancel();
+        return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+    }
+    let mut suggestions = match options.mode.as_str() {
+        "ollama" => analyze_ollama(&files, &options).await?,
+        "cloud" => analyze_cloud(&files, &options).await?,
+        _ => rules::analyze(&files, &options.custom_rules),
+    };
+    if crate::commands::scan::is_cancelled() {
+        crate::commands::scan::reset_cancel();
+        return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+    }
+    if options.rename_in_place {
+        apply_rename_in_place(&mut suggestions, true);
+    }
+    Ok(suggestions)
+}
+
+/// Explicit "Rename in place" choice: empty target folder means the file is
+/// renamed inside its current folder. Without it every suggestion carries a
+/// concrete relative category folder.
+pub(crate) fn apply_rename_in_place(suggestions: &mut [Suggestion], rename_in_place: bool) {
+    if rename_in_place {
+        for suggestion in suggestions {
+            suggestion.target_folder.clear();
+        }
     }
 }
 
@@ -349,6 +374,9 @@ async fn analyze_ollama(
 ) -> Result<Vec<Suggestion>, String> {
     validate_http_endpoint(&options.ollama_endpoint, true)?;
     let mut result = rules::analyze(files, &options.custom_rules);
+    if crate::commands::scan::is_cancelled() {
+        return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+    }
 
     let text_files: Vec<FileMeta> = files
         .iter()
@@ -382,6 +410,9 @@ async fn analyze_ollama(
 
     // Vision models get one request per image with an actual thumbnail.
     for file in files.iter().filter(|file| file.thumbnail_base64.is_some()) {
+        if crate::commands::scan::is_cancelled() {
+            return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+        }
         let payload = json!({
             "id": file.id,
             "original_name": file.name,
@@ -656,6 +687,17 @@ mod tests {
         assert_eq!(result[0].target_folder, "Finance/Vendors");
         assert_eq!(result[0].suggested_name, baseline[0].suggested_name);
         assert_eq!(result[0].reason, baseline[0].reason);
+    }
+
+    #[test]
+    fn rename_in_place_clears_every_target_folder() {
+        let files = [file("f1", "invoice.pdf"), file("f2", "archive.zip")];
+        let mut suggestions = rules::analyze(&files, &[]);
+        assert!(suggestions.iter().all(|item| !item.target_folder.is_empty()));
+        apply_rename_in_place(&mut suggestions, false);
+        assert!(suggestions.iter().all(|item| !item.target_folder.is_empty()));
+        apply_rename_in_place(&mut suggestions, true);
+        assert!(suggestions.iter().all(|item| item.target_folder.is_empty()));
     }
 
     #[test]

@@ -16,7 +16,10 @@ use tauri::AppHandle;
 
 use crate::{
     db::{self, RecordedMove, StoredMove},
-    models::{ApplyChange, ApplyResult, HistoryRecord, TrashResult, UndoOutcome, UndoResult},
+    models::{
+        ApplyChange, ApplyOutcome, ApplyResult, ClearHistoryResult, HistoryRecord, TrashResult,
+        UndoOutcome, UndoResult,
+    },
     util,
 };
 
@@ -167,6 +170,8 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 
 struct PlannedMove {
     original_path: String,
+    /// Exact path string the caller supplied, echoed back in per-file outcomes.
+    client_path: String,
     new_path: String,
     suggested_name: String,
     target_folder: String,
@@ -197,9 +202,17 @@ pub fn apply_changes_with(
     let mut planned: Vec<PlannedMove> = Vec::new();
     let mut planned_destinations: HashSet<PathBuf> = HashSet::new();
     let mut skipped = 0usize;
+    let mut outcomes: Vec<ApplyOutcome> = Vec::new();
+    let mut unchanged = 0usize;
 
     for change in changes {
         let source_input = PathBuf::from(&change.original_path);
+        let outcome = |status: &str, new_path: Option<String>, message: Option<String>| ApplyOutcome {
+            original_path: change.original_path.clone(),
+            new_path,
+            status: status.to_string(),
+            message,
+        };
         let destination = match util::resolve_safe_target(
             &canonical_root,
             &source_input,
@@ -210,6 +223,7 @@ pub fn apply_changes_with(
             Err(error) => {
                 log::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
+                outcomes.push(outcome("skipped", None, Some(error)));
                 continue;
             }
         };
@@ -219,9 +233,22 @@ pub fn apply_changes_with(
             Err(error) => {
                 log::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
+                outcomes.push(outcome("skipped", None, Some(error)));
                 continue;
             }
         };
+
+        // Source == destination: nothing to move or rename. Report it as
+        // `unchanged` instead of silently renaming to `name_1.ext`.
+        if destination == canonical_source {
+            unchanged += 1;
+            outcomes.push(outcome(
+                "unchanged",
+                Some(change.original_path.clone()),
+                Some("Same folder and name — nothing to change".to_string()),
+            ));
+            continue;
+        }
 
         let directory = destination
             .parent()
@@ -232,6 +259,7 @@ pub fn apply_changes_with(
             Err(error) => {
                 log::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
+                outcomes.push(outcome("skipped", None, Some(error)));
                 continue;
             }
         };
@@ -263,6 +291,7 @@ pub fn apply_changes_with(
             .to_string();
         planned.push(PlannedMove {
             original_path: canonical_source.to_string_lossy().into_owned(),
+            client_path: change.original_path.clone(),
             new_path: destination.to_string_lossy().into_owned(),
             suggested_name: filename,
             target_folder: change.target_folder,
@@ -273,6 +302,16 @@ pub fn apply_changes_with(
     }
 
     if planned.is_empty() {
+        if unchanged > 0 {
+            // Every requested row was already at its destination.
+            return Ok(ApplyResult {
+                batch_id,
+                files_changed: 0,
+                skipped,
+                status: "unchanged".to_string(),
+                outcomes,
+            });
+        }
         return Err("None of the selected files could be moved".to_string());
     }
 
@@ -303,6 +342,12 @@ pub fn apply_changes_with(
         match move_file(&item.source, &item.destination) {
             Ok(()) => {
                 moved += 1;
+                outcomes.push(ApplyOutcome {
+                    original_path: item.client_path.clone(),
+                    new_path: Some(item.new_path.clone()),
+                    status: "applied".to_string(),
+                    message: None,
+                });
                 if let Some(database_path) = database {
                     if let Err(error) = db::update_move_status(
                         database_path,
@@ -321,6 +366,12 @@ pub fn apply_changes_with(
             Err(error) => {
                 log::warn!("Skipping {}: {error}", item.source.display());
                 failed += 1;
+                outcomes.push(ApplyOutcome {
+                    original_path: item.client_path.clone(),
+                    new_path: None,
+                    status: "failed".to_string(),
+                    message: Some(error),
+                });
                 if let Some(database_path) = database {
                     let _ = db::update_move_status(
                         database_path,
@@ -341,20 +392,38 @@ pub fn apply_changes_with(
         return Err("None of the selected files could be moved".to_string());
     }
 
-    let status = if failed + skipped > 0 {
-        "partial"
-    } else {
-        "applied"
+    let status = match database {
+        Some(database_path) => {
+            // Count the whole batch (a reused Watch session batch may already
+            // contain earlier applied/failed moves).
+            let applied_total = db::count_moves_with_status(database_path, &batch_id, "applied")?
+                as usize;
+            let total_moves = db::count_batch_moves(database_path, &batch_id)? as usize;
+            let status = if applied_total == 0 {
+                "failed"
+            } else if applied_total < total_moves || skipped > 0 {
+                "partial"
+            } else {
+                "applied"
+            };
+            db::finalize_batch(database_path, &batch_id, status, applied_total)?;
+            status.to_string()
+        }
+        None => {
+            if failed > 0 {
+                "partial".to_string()
+            } else {
+                "applied".to_string()
+            }
+        }
     };
-    if let Some(database_path) = database {
-        db::finalize_batch(database_path, &batch_id, status, moved)?;
-    }
 
     Ok(ApplyResult {
         batch_id,
         files_changed: moved,
         skipped: skipped + failed,
-        status: status.to_string(),
+        status,
+        outcomes,
     })
 }
 
@@ -601,6 +670,15 @@ pub fn get_database_path(app: AppHandle) -> Result<String, String> {
         .into_owned())
 }
 
+/// Clear the local undo journal (batches + move entries). Only history rows
+/// are deleted — no file or folder on disk is touched, and the search index
+/// is preserved.
+#[tauri::command(async)]
+pub fn clear_history(app: AppHandle) -> Result<ClearHistoryResult, String> {
+    let path = db::database_path(&app)?;
+    db::clear_history_at(&path)
+}
+
 /// Move explicitly selected duplicate copies inside `root` to the OS Recycle
 /// Bin / Trash. Only regular non-symlink files strictly inside the approved
 /// folder are accepted.
@@ -687,6 +765,81 @@ mod tests {
             .join("Invoices")
             .join("2026-03-02 Invoice.pdf")
             .is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_reports_per_file_outcomes_and_leaves_unchanged_rows_in_place() {
+        let root = temp_root("outcomes");
+        let organized = root.join("Organized");
+        fs::create_dir_all(&organized).unwrap();
+        let already = organized.join("Report.pdf");
+        fs::write(&already, b"REPORT").unwrap();
+        let source = root.join("scan_0007.pdf");
+        fs::write(&source, b"INVOICE").unwrap();
+
+        let result = apply_changes_with(
+            None,
+            &root,
+            "batch-outcomes".into(),
+            vec![
+                change(&already, "Report.pdf", "Organized"),
+                change(&source, "Invoice.pdf", "Documents"),
+            ],
+            "rules".into(),
+        )
+        .unwrap();
+
+        assert_eq!(result.files_changed, 1);
+        assert_eq!(result.skipped, 0);
+        assert_eq!(result.outcomes.len(), 2);
+
+        let unchanged = result
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.original_path.ends_with("Report.pdf"))
+            .expect("unchanged outcome");
+        assert_eq!(unchanged.status, "unchanged");
+        assert!(unchanged.new_path.as_deref().unwrap().ends_with("Report.pdf"));
+        assert!(unchanged.message.is_some());
+
+        let applied = result
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.original_path.ends_with("scan_0007.pdf"))
+            .expect("applied outcome");
+        assert_eq!(applied.status, "applied");
+        assert!(applied.new_path.as_deref().unwrap().ends_with("Invoice.pdf"));
+
+        assert!(already.is_file(), "no-op source must stay put");
+        assert!(!organized.join("Report_1.pdf").exists());
+        assert!(root.join("Documents").join("Invoice.pdf").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_all_unchanged_selects_nothing_and_never_renames_to_dot_one() {
+        let root = temp_root("noop");
+        let source = root.join("notes.txt");
+        fs::write(&source, b"hello").unwrap();
+
+        let result = apply_changes_with(
+            None,
+            &root,
+            "batch-noop".into(),
+            vec![change(&source, "notes.txt", "")],
+            "rules".into(),
+        )
+        .unwrap();
+
+        assert_eq!(result.files_changed, 0);
+        assert_eq!(result.status, "unchanged");
+        assert_eq!(result.outcomes.len(), 1);
+        assert_eq!(result.outcomes[0].status, "unchanged");
+        assert!(source.is_file());
+        assert!(!root.join("notes_1.txt").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

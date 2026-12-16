@@ -199,6 +199,9 @@ const RAW_FILES: MockFileSeed[] = [
 export const MOCK_FILES: FileAnalysisItem[] = RAW_FILES.map((file) => ({
   duplicateGroup: null,
   duplicateOf: null,
+  contentPreview: file.reason || null,
+  exifDate: null,
+  exifCamera: null,
   ...file,
 }));
 
@@ -227,6 +230,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: true,
   watchAutoApply: true,
   hasCompletedOnboarding: false,
+  renameInPlace: false,
   customRules: [
     {
       id: "rule-1",
