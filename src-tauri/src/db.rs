@@ -1,9 +1,16 @@
 //! Local SQLite history. One database per user, stored in the OS app-data dir.
 //! Nothing here ever leaves the machine.
+//!
+//! Every connection enables WAL, a busy timeout and foreign keys so the GUI and
+//! the `--mcp` process can share the file safely. Batches are journalled as
+//! `pending` before any file is touched and finalised afterwards; a startup /
+//! history reconciliation inspects disk state for any batch left pending by a
+//! crash.
 
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use chrono::Utc;
@@ -22,7 +29,7 @@ CREATE TABLE IF NOT EXISTS batches (
   source_folder TEXT NOT NULL,
   model         TEXT NOT NULL,
   files_changed INTEGER NOT NULL,
-  status        TEXT NOT NULL DEFAULT 'applied'
+  status        TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE TABLE IF NOT EXISTS moves (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,6 +40,7 @@ CREATE TABLE IF NOT EXISTS moves (
   target_folder   TEXT NOT NULL,
   created_folders TEXT NOT NULL DEFAULT '[]',
   moved_at        TEXT NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'pending',
   FOREIGN KEY(batch_id) REFERENCES batches(id)
 );
 CREATE INDEX IF NOT EXISTS idx_moves_batch ON moves(batch_id);
@@ -49,6 +57,20 @@ pub struct RecordedMove {
     pub suggested_name: String,
     pub target_folder: String,
     pub created_folders: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchInfo {
+    pub source_folder: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredMove {
+    pub original_path: String,
+    pub new_path: String,
+    pub created_folders: Vec<String>,
+    pub status: String,
 }
 
 pub fn database_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -85,12 +107,48 @@ pub fn database_path_standalone() -> Result<PathBuf, String> {
     Ok(directory.join("tidylocal_history.db"))
 }
 
+fn ensure_schema(connection: &Connection) -> Result<(), String> {
+    connection
+        .execute_batch(SCHEMA)
+        .map_err(|error| format!("Could not initialise history database: {error}"))?;
+
+    // Migration for databases created by v0.1.0 (moves had no status column).
+    let mut statement = connection
+        .prepare("PRAGMA table_info(moves)")
+        .map_err(|error| format!("Could not inspect moves table: {error}"))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| format!("Could not inspect moves table: {error}"))?;
+    let mut has_status = false;
+    for column in columns {
+        if column.map_err(|error| format!("Could not inspect moves table: {error}"))? == "status" {
+            has_status = true;
+        }
+    }
+    drop(statement);
+    if !has_status {
+        connection
+            .execute_batch("ALTER TABLE moves ADD COLUMN status TEXT NOT NULL DEFAULT 'applied'")
+            .map_err(|error| format!("Could not migrate moves table: {error}"))?;
+    }
+    Ok(())
+}
+
 fn open_at(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(path)
         .map_err(|error| format!("Could not open history database: {error}"))?;
     connection
-        .execute_batch(SCHEMA)
-        .map_err(|error| format!("Could not initialise history database: {error}"))?;
+        .busy_timeout(Duration::from_millis(5000))
+        .map_err(|error| format!("Could not configure history database: {error}"))?;
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON;
+             PRAGMA busy_timeout=5000;",
+        )
+        .map_err(|error| format!("Could not configure history database: {error}"))?;
+    ensure_schema(&connection)?;
     Ok(connection)
 }
 
@@ -98,14 +156,19 @@ fn open(app: &tauri::AppHandle) -> Result<Connection, String> {
     open_at(&database_path(app)?)
 }
 
-/// Record a batch into an explicitly supplied database path (headless mode).
-pub fn record_batch_at(
+/// Record a batch as `pending` together with every planned move before any
+/// filesystem operation runs. This guarantees that a moved file is never
+/// orphaned by a later DB failure or crash.
+pub fn record_pending_batch(
     path: &Path,
     batch_id: &str,
     source_folder: &str,
     model: &str,
     moves: &[RecordedMove],
 ) -> Result<(), String> {
+    if moves.is_empty() {
+        return Err("No moves to record".to_string());
+    }
     let mut connection = open_at(path)?;
     let now = Utc::now().to_rfc3339();
     let transaction = connection
@@ -115,24 +178,19 @@ pub fn record_batch_at(
     transaction
         .execute(
             "INSERT INTO batches (id, created_at, source_folder, model, files_changed, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'applied')",
-            params![
-                batch_id,
-                now,
-                source_folder,
-                model,
-                moves.len() as i64
-            ],
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
+            params![batch_id, now, source_folder, model, moves.len() as i64],
         )
         .map_err(|error| format!("Could not record batch: {error}"))?;
 
     for move_record in moves {
-        let folders = serde_json::to_string(&move_record.created_folders).unwrap_or_else(|_| "[]".into());
+        let folders =
+            serde_json::to_string(&move_record.created_folders).unwrap_or_else(|_| "[]".into());
         transaction
             .execute(
                 "INSERT INTO moves
-                 (batch_id, original_path, new_path, suggested_name, target_folder, created_folders, moved_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (batch_id, original_path, new_path, suggested_name, target_folder, created_folders, moved_at, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
                 params![
                     batch_id,
                     move_record.original_path,
@@ -148,67 +206,217 @@ pub fn record_batch_at(
 
     transaction
         .commit()
-        .map_err(|error| format!("Could not commit batch: {error}"))?;
+        .map_err(|error| format!("Could not commit pending batch: {error}"))?;
     Ok(())
 }
 
-/// Original path, new path and folders created for each move, newest first.
-/// Undo must run in reverse order so nested folders can be removed safely.
-pub fn batch_moves(
-    app: &tauri::AppHandle,
+/// Atomically update one move's status (`applied`, `failed`, `restored`,
+/// `missing`) after the corresponding filesystem action.
+pub fn update_move_status(
+    path: &Path,
     batch_id: &str,
-) -> Result<Vec<(String, String, Vec<String>)>, String> {
-    let connection = open(app)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT original_path, new_path, created_folders FROM moves
-             WHERE batch_id = ?1 ORDER BY id DESC",
+    original_path: &str,
+    status: &str,
+    created_folders: &[String],
+) -> Result<(), String> {
+    let connection = open_at(path)?;
+    let folders = serde_json::to_string(created_folders).unwrap_or_else(|_| "[]".into());
+    let changed = connection
+        .execute(
+            "UPDATE moves SET status = ?1, created_folders = ?2
+             WHERE batch_id = ?3 AND original_path = ?4",
+            params![status, folders, batch_id, original_path],
         )
-        .map_err(|error| format!("Could not read batch moves: {error}"))?;
-
-    let rows = statement
-        .query_map(params![batch_id], |row| {
-            let original: String = row.get(0)?;
-            let destination: String = row.get(1)?;
-            let folders_json: String = row.get(2)?;
-            let folders: Vec<String> =
-                serde_json::from_str(&folders_json).unwrap_or_default();
-            Ok((original, destination, folders))
-        })
-        .map_err(|error| format!("Could not read batch moves: {error}"))?;
-
-    let mut result = Vec::new();
-    for row in rows {
-        result.push(row.map_err(|error| format!("Could not read batch move: {error}"))?);
+        .map_err(|error| format!("Could not update move status: {error}"))?;
+    if changed == 0 {
+        return Err("Recorded move was not found".to_string());
     }
-    Ok(result)
+    Ok(())
 }
 
-pub fn mark_rolled_back(app: &tauri::AppHandle, batch_id: &str) -> Result<(), String> {
-    let connection = open(app)?;
+/// Set the final status and moved-file count for a batch.
+pub fn finalize_batch(
+    path: &Path,
+    batch_id: &str,
+    status: &str,
+    files_changed: usize,
+) -> Result<(), String> {
+    let connection = open_at(path)?;
     connection
         .execute(
-            "UPDATE batches SET status = 'rolled-back' WHERE id = ?1",
-            params![batch_id],
+            "UPDATE batches SET status = ?1, files_changed = ?2 WHERE id = ?3",
+            params![status, files_changed as i64, batch_id],
+        )
+        .map_err(|error| format!("Could not finalise batch: {error}"))?;
+    Ok(())
+}
+
+pub fn set_batch_status(path: &Path, batch_id: &str, status: &str) -> Result<(), String> {
+    let connection = open_at(path)?;
+    connection
+        .execute(
+            "UPDATE batches SET status = ?1 WHERE id = ?2",
+            params![status, batch_id],
         )
         .map_err(|error| format!("Could not update batch status: {error}"))?;
     Ok(())
 }
 
-pub fn batch_exists_and_applied(
-    app: &tauri::AppHandle,
-    batch_id: &str,
-) -> Result<bool, String> {
-    let connection = open(app)?;
-    let status: Option<String> = connection
+pub fn batch_info_at(path: &Path, batch_id: &str) -> Result<Option<BatchInfo>, String> {
+    let connection = open_at(path)?;
+    connection
         .query_row(
-            "SELECT status FROM batches WHERE id = ?1",
+            "SELECT source_folder, status FROM batches WHERE id = ?1",
             params![batch_id],
-            |row| row.get(0),
+            |row| {
+                Ok(BatchInfo {
+                    source_folder: row.get(0)?,
+                    status: row.get(1)?,
+                })
+            },
         )
         .optional()
-        .map_err(|error| format!("Could not look up batch: {error}"))?;
-    Ok(status.as_deref() == Some("applied"))
+        .map_err(|error| format!("Could not look up batch: {error}"))
+}
+
+/// Moves for a batch, newest first so undo can restore in reverse order.
+pub fn batch_moves_with_status(path: &Path, batch_id: &str) -> Result<Vec<StoredMove>, String> {
+    let connection = open_at(path)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT original_path, new_path, created_folders, status
+             FROM moves WHERE batch_id = ?1 ORDER BY id DESC",
+        )
+        .map_err(|error| format!("Could not read batch moves: {error}"))?;
+    let rows = statement
+        .query_map(params![batch_id], |row| {
+            let folders_json: String = row.get(2)?;
+            let folders: Vec<String> = serde_json::from_str(&folders_json).unwrap_or_default();
+            Ok(StoredMove {
+                original_path: row.get(0)?,
+                new_path: row.get(1)?,
+                created_folders: folders,
+                status: row.get(3)?,
+            })
+        })
+        .map_err(|error| format!("Could not read batch moves: {error}"))?;
+    let mut moves = Vec::new();
+    for row in rows {
+        moves.push(row.map_err(|error| format!("Could not read batch move: {error}"))?);
+    }
+    Ok(moves)
+}
+
+pub fn count_moves_with_status(path: &Path, batch_id: &str, status: &str) -> Result<i64, String> {
+    let connection = open_at(path)?;
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM moves WHERE batch_id = ?1 AND status = ?2",
+            params![batch_id, status],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("Could not count batch moves: {error}"))
+}
+
+/// Inspect disk state for batches/moves left `pending` by a crash or DB error,
+/// mark each move accordingly and finalise the batch. Returns the number of
+/// pending move rows reconciled.
+pub fn reconcile_pending_batches(path: &Path) -> Result<usize, String> {
+    let mut connection = open_at(path)?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Could not start reconciliation: {error}"))?;
+
+    let mut batch_ids: Vec<String> = Vec::new();
+    {
+        let mut statement = transaction
+            .prepare(
+                "SELECT DISTINCT batch_id FROM moves WHERE status = 'pending'
+                 UNION
+                 SELECT id FROM batches WHERE status = 'pending'",
+            )
+            .map_err(|error| format!("Could not find pending batches: {error}"))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("Could not find pending batches: {error}"))?;
+        for row in rows {
+            batch_ids.push(row.map_err(|error| format!("Could not read pending batch: {error}"))?);
+        }
+    }
+
+    let mut reconciled = 0usize;
+    for batch_id in batch_ids {
+        let pending: Vec<(String, String)> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT original_path, new_path FROM moves
+                     WHERE batch_id = ?1 AND status = 'pending'",
+                )
+                .map_err(|error| format!("Could not read pending moves: {error}"))?;
+            let rows = statement
+                .query_map(params![&batch_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|error| format!("Could not read pending moves: {error}"))?;
+            let mut pending = Vec::new();
+            for row in rows {
+                pending.push(row.map_err(|error| format!("Could not read pending move: {error}"))?);
+            }
+            pending
+        };
+
+        for (original_path, new_path) in pending {
+            let original_exists = Path::new(&original_path).exists();
+            let new_exists = Path::new(&new_path).exists();
+            let status = if new_exists && !original_exists {
+                "applied"
+            } else {
+                "failed"
+            };
+            transaction
+                .execute(
+                    "UPDATE moves SET status = ?1 WHERE batch_id = ?2 AND original_path = ?3 AND status = 'pending'",
+                    params![status, &batch_id, &original_path],
+                )
+                .map_err(|error| format!("Could not reconcile move: {error}"))?;
+            reconciled += 1;
+        }
+
+        let applied: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM moves WHERE batch_id = ?1 AND status = 'applied'",
+                params![&batch_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Could not count reconciled moves: {error}"))?;
+        let total: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM moves WHERE batch_id = ?1 AND status != 'pending'",
+                params![&batch_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Could not count reconciled moves: {error}"))?;
+        let batch_status = if applied > 0 {
+            if applied == total {
+                "applied"
+            } else {
+                "partial"
+            }
+        } else {
+            "failed"
+        };
+        transaction
+            .execute(
+                "UPDATE batches SET status = ?1, files_changed = ?2 WHERE id = ?3",
+                params![batch_status, applied, &batch_id],
+            )
+            .map_err(|error| format!("Could not finalise reconciled batch: {error}"))?;
+    }
+
+    transaction
+        .commit()
+        .map_err(|error| format!("Could not commit reconciliation: {error}"))?;
+    Ok(reconciled)
 }
 
 /// Generic key/value settings store inside the same local SQLite database.
@@ -238,7 +446,14 @@ pub fn set_setting(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(),
 }
 
 pub fn history(app: &tauri::AppHandle) -> Result<Vec<HistoryRecord>, String> {
-    let connection = open(app)?;
+    let path = database_path(app)?;
+    // Recover any batch left pending by a crash before reporting history.
+    let _ = reconcile_pending_batches(&path);
+    history_at(&path)
+}
+
+pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, String> {
+    let connection = open_at(path)?;
 
     #[derive(Debug)]
     struct BatchRow {
@@ -279,25 +494,27 @@ pub fn history(app: &tauri::AppHandle) -> Result<Vec<HistoryRecord>, String> {
     for batch in batches {
         let mut entry_statement = connection
             .prepare(
-                "SELECT original_path, new_path, suggested_name, target_folder, moved_at
+                "SELECT id, original_path, new_path, suggested_name, target_folder, moved_at
                  FROM moves WHERE batch_id = ?1 ORDER BY id ASC",
             )
             .map_err(|error| format!("Could not read batch entries: {error}"))?;
 
         let entry_rows = entry_statement
             .query_map(params![&batch.id], |row| {
-                let original_path: String = row.get(0)?;
-                let new_path: String = row.get(1)?;
-                let suggested_name: String = row.get(2)?;
-                let target_folder: String = row.get(3)?;
-                let moved_at: String = row.get(4)?;
+                let row_id: i64 = row.get(0)?;
+                let original_path: String = row.get(1)?;
+                let new_path: String = row.get(2)?;
+                let suggested_name: String = row.get(3)?;
+                let target_folder: String = row.get(4)?;
+                let moved_at: String = row.get(5)?;
                 let original_name = std::path::Path::new(&original_path)
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or(&original_path)
                     .to_string();
                 Ok(crate::models::HistoryEntry {
-                    id: format!("{}-{}", batch.id, moved_at),
+                    // Unique per row, even when a whole batch shares one timestamp.
+                    id: format!("{}-{}", batch.id, row_id),
                     original_name,
                     original_path,
                     new_path,

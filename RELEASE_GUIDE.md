@@ -1,6 +1,6 @@
-# TidyLocal v0.1.0 — Release & Launch Guide
+# TidyLocal v0.1.1 — Release & Launch Guide
 
-Everything needed to verify, record, publish and promote TidyLocal v0.1.0.
+Everything needed to verify, record, publish and promote TidyLocal v0.1.1.
 
 <p align="center">
   <img src="assets/github-banner.png" alt="TidyLocal banner" width="80%">
@@ -14,8 +14,8 @@ Everything needed to verify, record, publish and promote TidyLocal v0.1.0.
 | --- | --- | --- |
 | Frontend typecheck | `npm run typecheck` | ✅ verified locally |
 | Production build | `npm run build` (JS ≈ 98 KB gzip, dist ≈ 593 KB) | ✅ verified locally |
-| Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml` | ✅ 33 passed, 0 failed (Rust 1.100, MSVC) |
-| Rust release binary | `npm run tauri:build -- --no-bundle` | ✅ `tidylocal.exe` built (~21 MB) + MCP smoke-tested |
+| Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml --all-targets` | ✅ 62 passed, 0 failed, 0 warnings |
+| Rust release binary | `npm run tauri:build -- --bundles none` (or `--no-bundle`) | ✅ `tidylocal.exe` v0.1.1 built + MCP smoke-tested |
 | GitHub banner | `assets/github-banner.png` + `.svg` + `assets/social-preview.png` (1280×640) | ✅ generated |
 | Screenshots | `assets/screenshot-{organize,tree,watch,history,settings,about,onboarding,command-palette}.png` | ✅ captured from the real UI |
 | Demo loop | `assets/demo.gif` (960×600, ~13 s, 1.8 MB) | ✅ captured from the browser preview |
@@ -104,7 +104,7 @@ python3 scripts/create_demo_folder.py
 
 **End-card text:**
 
-> **TidyLocal v0.1.0** — Ultra-Lightweight, 100% Local-First AI File Organizer
+> **TidyLocal v0.1.1** — Ultra-Lightweight, 100% Local-First AI File Organizer
 > Built with Rust & Tauri v2 · MIT · `github.com/tidylocal/tidylocal`
 > *Windows · macOS · Linux — Rules mode works offline on any PC; Local AI via Ollama.*
 
@@ -168,14 +168,16 @@ git config --global user.email "ermiyaschane@outlook.com"
 git init -b main
 git add .
 git status                       # confirm node_modules, target, dist, demo-sandbox are NOT staged
-git commit -m "chore: release TidyLocal v0.1.0
+git commit -m "chore: release TidyLocal v0.1.1
 
 - local-first AI file organizer (Rust + Tauri v2 + React 19 + TS 5.9)
 - 3-tier engine: deterministic rules, Ollama local AI, optional cloud
 - EXIF photo sorting, SHA-256 duplicate detection, dry-run + folder tree
 - Watch Mode, system tray, global shortcut, command palette, rule presets
 - SQLite history with exact-path undo, MCP stdio server (--mcp)
-- release assets, demo sandbox generator, CI release workflow, tests"
+- security & reliability hardening: OS keychain credentials, canonical path
+  containment, crash-safe SQLite WAL journaling, strict CSP, bounded extraction
+- release assets, demo sandbox generator, CI + release workflows, 62 tests"
 ```
 
 Create the empty GitHub repository (no README, no `.gitignore`, no license) at
@@ -194,8 +196,8 @@ git push -u origin main
 Push the version tag — this triggers `.github/workflows/release.yml`:
 
 ```bash
-git tag -a v0.1.0 -m "TidyLocal v0.1.0 — first public release"
-git push origin v0.1.0
+git tag -a v0.1.1 -m "TidyLocal v0.1.1 — first public release"
+git push origin v0.1.1
 ```
 
 If you choose the personal-account remote, update the repo links in
@@ -206,7 +208,7 @@ so everything points at one canonical repository.
 
 1. GitHub Actions runs three matrix jobs (`ubuntu-latest`, `windows-latest`, `macos-latest`).
 2. `tauri-apps/tauri-action@v0` builds and creates a **draft release** with:
-   - Windows: `tidylocal_0.1.0_x64-setup.exe` (NSIS) and `.msi` (WiX)
+   - Windows: `tidylocal_0.1.1_x64-setup.exe` (NSIS) and `.msi` (WiX)
    - macOS: `.dmg` (Apple Silicon + Intel)
    - Linux: `.AppImage` and `.deb`
 3. Open **Releases → draft**, paste the release notes (below), review assets, **Publish release**.
@@ -215,7 +217,7 @@ so everything points at one canonical repository.
 ### Suggested release notes
 
 ```markdown
-## TidyLocal v0.1.0 — your files, your machine, your rules
+## TidyLocal v0.1.1 — your files, your machine, your rules
 
 The first public release of TidyLocal: a 100% private, local-first desktop
 file organizer built with Rust and Tauri v2.
@@ -230,6 +232,8 @@ file organizer built with Rust and Tauri v2.
 - ⌘ Ctrl+K command palette, community rule presets, first-run health check
 - 🔌 `--mcp` stdio server with `scan_and_preview_folder` and `organize_folder`
 - 📴 Offline UI, bundled Inter font, no telemetry
+- 🔐 **v0.1.1 security & reliability hardening** — cloud API keys stored in the OS keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service), never SQLite or the UI; canonical path containment rejects traversal, absolute/UNC paths, symlinks and cross-volume escapes; move batches journaled as `pending` in SQLite WAL mode before any file is touched, with crash reconciliation and per-file undo outcomes
+- 🛡️ Strict Tauri CSP, least-privilege capabilities (filesystem plugin removed, opener allowlisted to http/https/mailto), bounded file extraction and scan caps, SHA-pinned CI with a mandatory test gate before release builds
 
 ### Downloads (unsigned builds)
 Use the platform asset below. Windows may show SmartScreen ("More info → Run anyway");
@@ -237,7 +241,7 @@ macOS may require right-click → Open. Portable Windows exe: extract the NSIS i
 or run `npm run tauri:build -- --no-bundle` locally.
 
 ### Known limitations
-- Cloud API keys are stored locally in SQLite (plain text) — OS keychain planned
+- Cloud mode requires you to enter your own endpoint and API key
 - macOS builds are not notarized
 - No auto-updater yet
 
@@ -249,15 +253,17 @@ or run `npm run tauri:build -- --no-bundle` locally.
 ## 7. Verification commands before tagging
 
 ```bash
-npm install                        # Node 20+; exact versions resolved via package-lock.json
+npm ci                             # Node 20+; lockfile-exact install
 npm run typecheck                  # tsc -b
 npm run build                      # tsc -b && vite build
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-- Local results on 2026-12-15: `npm run typecheck` and `npm run build` pass; `cargo test` reports **33 passed / 0 failed**, zero warnings; `npm run tauri:build -- --no-bundle` produced `src-tauri/target/release/tidylocal.exe` (≈21 MB).
-- The release binary was smoke-tested over MCP (`tidylocal.exe --mcp`) against `demo-sandbox/Messy_Downloads`: `initialize`, `tools/list`, `scan_and_preview_folder` (16 suggestions) and `organize_folder` (refuses without `confirm`, then moved 11 files inside the scanned folder and recorded the batch in SQLite).
+- v0.1.1 local results on 2026-12-16: `npm run typecheck` and `npm run build` pass; `cargo test --manifest-path src-tauri/Cargo.toml --all-targets` reports **62 passed / 0 failed**, zero warnings (33 → 62 tests with 29 new security/reliability tests); `npm run tauri:build -- --no-bundle` produced `src-tauri/target/release/tidylocal.exe` (≈19 MB, v0.1.1).
+- v0.1.1 security & reliability hardening verified by tests: canonical path containment (`resolve_safe_target` rejects traversal, absolute/drive/UNC paths, symlinked destinations and sources), crash-safe SQLite WAL journaling (`pending` → `applied` / `partial`, startup reconciliation), cross-volume copy-verify-fsync-rename moves, per-file undo conflict outcomes, OS keychain credential storage (no secrets in SQLite or UI), strict AI output allowlist and custom-rule precedence, bounded extraction (8 KB plain text, 2 MB DOCX XML, 50 MB PDF/image cap) and 5,000-file scan cap, plus a `--mcp` schema that never requests a cloud API key.
+- CI (`.github/workflows/ci.yml` + `release.yml`): SHA-pinned actions, `npm ci`, least-privilege per-job `permissions`, and a mandatory `typecheck` + `build` + `cargo test` gate before any release build.
+- Earlier v0.1.0 release binary, smoke-tested over MCP (`tidylocal.exe --mcp`) against `demo-sandbox/Messy_Downloads`: `initialize`, `tools/list`, `scan_and_preview_folder` (16 suggestions) and `organize_folder` (refuses without `confirm`, then moved 11 files inside the scanned folder and recorded the batch in SQLite).
 - **Bugs found by the real EXE and fixed:**
   1. `resolve_target` climbed two parent levels, moving files to a sibling folder outside the picked folder. It now resolves against the source file's own folder and strips `..` components.
   2. `find_date`'s ISO regex accepted single-digit alternatives first, truncating `2026-02-18` to `2026-02-01`. Two-digit day/month branches now come first.
@@ -265,7 +271,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
   4. EXIF `DateTimeOriginal` was looked up in `In::PRIMARY` (it lives in the Exif sub-IFD) and `display_value()` wrapped ASCII in quotes (`_Canon EOS R6_`). Fields are now searched across all IFDs and raw `Value::Ascii` bytes are decoded.
   5. Initial Rust compile errors fixed: closure parameter type annotation in `scan_directory`, `pub(crate)` visibility of `WatchState::running`, missing `tauri::Manager` import in `lib.rs`, a `mut` transaction handle in `db.rs`, and a temporary-borrow lifetime in `util.rs::path_within`.
 - `@tauri-apps/plugin-opener` v2 exports `revealItemInDir` (not `revealItem`); the IPC wrapper and `OllamaStatus` refresh were fixed for a clean `tsc -b`.
-- The Tauri CLI flag for a portable binary is `--no-bundle` (not `--bundles none`).
+- The Tauri CLI flag for a portable binary is `--no-bundle` — `--bundles none` is rejected on Windows (`possible values: msi, nsis`).
 - `npm` uses an override pinning `@babel/core` to `7.29.19` because `@babel/core@7.29.20` on the registry references an unpublished `@babel/helpers@^7.29.20`. Keep the `overrides` block in `package.json` until upstream settles.
 - Rust requires **1.94+** (global-shortcut plugin MSRV). On first run, `cargo` fetches crates and compiles ~400 dependencies — expect several minutes.
 
@@ -276,7 +282,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
 ### Reddit
 
 - **r/selfhosted** — *"I built a 100% local-first AI file organizer in Rust + Tauri — Rules mode works offline, Ollama optional, full undo"*
-- **r/opensource** — *"TidyLocal v0.1.0 — MIT-licensed desktop file organizer that sorts Downloads by reading file contents, sorting EXIF photos, and undoing everything in one click"*
+- **r/opensource** — *"TidyLocal v0.1.1 — MIT-licensed desktop file organizer that sorts Downloads by reading file contents, sorting EXIF photos, and undoing everything in one click"*
 - **r/rust** — *"Show r/rust: local-first file organizer — 3-tier analysis (deterministic rules / Ollama / cloud), SQLite undo, notify watcher, MCP server mode"*
 - **r/commandline / r/linux** — mention Linux `.AppImage`/`.deb` artifacts and the `--mcp` headless mode.
 
@@ -303,7 +309,7 @@ First comment: what it does, why local-first, what's deliberately *not* done (no
 ### Short post / X / LinkedIn
 
 > Your Downloads folder, fixed in 60 seconds — offline. 🗂
-> TidyLocal v0.1.0: Rust + Tauri, EXIF photo sorting, SHA-256 duplicate finder, Watch Mode, one-click Undo, optional local Ollama. Free & MIT.
+> TidyLocal v0.1.1: Rust + Tauri, EXIF photo sorting, SHA-256 duplicate finder, Watch Mode, one-click Undo, optional local Ollama. Free & MIT.
 > ▶️ github.com/tidylocal/tidylocal
 
 ---
@@ -313,7 +319,7 @@ First comment: what it does, why local-first, what's deliberately *not* done (no
 | Symptom | Fix |
 | --- | --- |
 | Actions workflow starts but release is missing | Releases are created as **draft** — open Releases and publish. Ensure `permissions: contents: write` exists at workflow top level. |
-| Windows installer unsigned / SmartScreen | Expected for v0.1.0. Add code-signing cert secrets and `bundle.windows.certificateThumbprint` later; users can "More info → Run anyway". |
+| Windows installer unsigned / SmartScreen | Expected for v0.1.1. Add code-signing cert secrets and `bundle.windows.certificateThumbprint` later; users can "More info → Run anyway". |
 | macOS app won't open | Right-click → Open, or `xattr -dr com.apple.quarantine /Applications/TidyLocal.app`; notarization is on the roadmap. |
 | `npm install` fails on `@babel/helpers` | Keep the `overrides` block; run `npm install` again after clearing `node_modules/.package-lock.json` or use `npm ci` (lockfile committed). |
 | `cargo` not found in a fresh terminal | `rustup` installs to `~/.cargo/bin`; add it to PATH or use the Rust installer, then reopen the shell. |

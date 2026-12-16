@@ -1,6 +1,6 @@
 [package]
 name = "tidylocal"
-version = "0.1.0"
+version = "0.1.1"
 description = "TidyLocal - a private, local-first AI file organizer"
 authors = ["Ermiyas Chane <ermiyaschane@outlook.com>"]
 edition = "2021"
@@ -16,7 +16,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-global-shortcut = "2"
 
@@ -39,6 +38,10 @@ kamadak-exif = "0.6"
 
 # Local history database (bundled SQLite avoids a system dependency on Windows)
 rusqlite = { version = "0.31", features = ["bundled"] }
+
+# OS keychain storage for the optional cloud API key (Windows Credential
+# Manager / macOS Keychain / Linux Secret Service)
+keyring = "4"
 
 # Ollama + optional OpenAI-compatible cloud endpoint (rustls avoids native TLS deps)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

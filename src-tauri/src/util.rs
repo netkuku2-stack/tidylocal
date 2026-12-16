@@ -1,26 +1,92 @@
 //! Small cross-cutting helpers shared by the analysis and file commands.
+//!
+//! Includes the path-containment engine used by every filesystem entry point:
+//! all destinations must be relative paths resolved inside an explicitly
+//! approved root, with symlinks rejected along the way.
 
-use std::{path::Path, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Maximum characters in a user/AI supplied relative folder path.
+pub const MAX_TARGET_FOLDER_LEN: usize = 128;
+/// Maximum number of directory components in a relative folder path.
+pub const MAX_TARGET_FOLDER_DEPTH: usize = 6;
+/// Maximum characters in a generated filename (leaves room for unique suffixes).
+pub const MAX_FILENAME_LEN: usize = 180;
+
+fn is_windows_reserved(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    const NUMBERS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    stem.strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .map(|number| NUMBERS.contains(&number))
+        .unwrap_or(false)
+}
+
+fn truncate_preserving_extension(name: &str, max_chars: usize) -> String {
+    if name.chars().count() <= max_chars {
+        return name.to_string();
+    }
+    let path = Path::new(name);
+    let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or(name);
+    if extension.is_empty() {
+        return name.chars().take(max_chars).collect();
+    }
+    let suffix_len = extension.chars().count() + 1;
+    if suffix_len >= max_chars {
+        return name.chars().take(max_chars).collect();
+    }
+    let keep = max_chars - suffix_len;
+    let truncated: String = stem.chars().take(keep).collect();
+    format!("{}.{}", truncated.trim_end(), extension)
+}
 
 /// Replace characters that are unsafe in a filename and strip stray dots.
 /// Never returns an empty string, so a move always has a usable target name.
+/// Also strips control characters, caps length and avoids Windows reserved
+/// device names (`CON`, `NUL`, `COM1`, …).
 pub fn safe_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
+        .filter(|character| !character.is_control())
         .map(|character| {
-            if matches!(character, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if matches!(
+                character,
+                '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            ) {
                 '_'
             } else {
                 character
             }
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.').to_string();
+    let mut trimmed = cleaned.trim().trim_matches('.').trim().to_string();
     if trimmed.is_empty() {
-        "untitled".to_string()
-    } else {
-        trimmed
+        return "untitled".to_string();
     }
+    if trimmed.chars().count() > MAX_FILENAME_LEN {
+        trimmed = truncate_preserving_extension(&trimmed, MAX_FILENAME_LEN);
+    }
+    if is_windows_reserved(&trimmed) {
+        trimmed = format!("_{trimmed}");
+    }
+    trimmed
 }
 
 /// Return a name that does not collide, appending `_1`, `_2` … before the
@@ -63,9 +129,19 @@ where
     }
 }
 
-/// Resolve the actual destination path inside `directory`, never overwriting.
-pub fn unique_path(directory: &Path, filename: &str) -> std::path::PathBuf {
-    let name = collision_safe_name(filename, |candidate| directory.join(candidate).exists());
+/// True when any path component (or symlink) currently exists at `path`.
+/// Uses `symlink_metadata` so broken symlinks also count as occupied.
+fn path_occupied(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Resolve a non-colliding destination inside `directory`, never overwriting
+/// existing entries (including dangling symlinks).
+pub fn unique_path(directory: &Path, filename: &str) -> PathBuf {
+    let sanitized = safe_filename(filename);
+    let name = collision_safe_name(&sanitized, |candidate| {
+        path_occupied(&directory.join(candidate))
+    });
     directory.join(name)
 }
 
@@ -77,22 +153,356 @@ pub fn normalize_separators(input: &str) -> String {
     }
 }
 
-/// Lexical containment check used by the MCP server: every tool move must stay
-/// inside the folder the caller named. No filesystem access, so it is testable.
+/// Lexical containment check: every tool move must stay inside the folder the
+/// caller named. Rejects `..` traversal components and requires a real path
+/// segment boundary (so `DownloadsEvil` is not inside `Downloads`). This is a
+/// cheap first line of defence; filesystem operations additionally canonicalise
+/// and reject symlinks via [`resolve_safe_target`].
 pub fn path_within(root: &str, child: &str) -> bool {
-    let separator = if cfg!(windows) { '\\' } else { '/' };
-    let root_owned = normalize_separators(root);
-    let root_normalized = root_owned.trim_end_matches(separator);
+    let root_normalized = normalize_separators(root);
     let child_normalized = normalize_separators(child);
-    if root_normalized.is_empty() {
+    if root_normalized.trim().is_empty() || child_normalized.trim().is_empty() {
         return false;
     }
-    let prefix = format!("{root_normalized}{separator}");
-    if cfg!(windows) {
-        child_normalized.to_lowercase().starts_with(&prefix.to_lowercase())
-    } else {
-        child_normalized.starts_with(&prefix)
+
+    let has_traversal = |value: &str| {
+        value
+            .split(|character| character == '/' || character == '\\')
+            .any(|part| part == "..")
+    };
+    if has_traversal(&root_normalized) || has_traversal(&child_normalized) {
+        return false;
     }
+
+    let split = |value: &str| -> Vec<String> {
+        value
+            .split(|character| character == '/' || character == '\\')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .map(|part| {
+                if cfg!(windows) {
+                    part.to_ascii_lowercase()
+                } else {
+                    part.to_string()
+                }
+            })
+            .collect()
+    };
+
+    let root_parts = split(&root_normalized);
+    let child_parts = split(&child_normalized);
+    if root_parts.is_empty() || child_parts.len() <= root_parts.len() {
+        return false;
+    }
+    child_parts[..root_parts.len()] == root_parts[..]
+}
+
+/// Validate a destination folder supplied by a rule, the renderer, or an AI
+/// model. Returns the normalised component list. An empty folder is allowed
+/// for the non-strict path (meaning "stay in the source folder").
+///
+/// Rejects absolute paths, drive/UNC prefixes, `..`/`.` components, empty
+/// components, control characters, reserved device names and over-long or
+/// over-nested paths. `strict` additionally allows only ASCII alphanumerics,
+/// spaces, `_`, `-` and forward slashes (used for AI output).
+pub fn validate_relative_folder(folder: &str, strict: bool) -> Result<Vec<String>, String> {
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if trimmed.chars().count() > MAX_TARGET_FOLDER_LEN {
+        return Err("Target folder path is too long".to_string());
+    }
+    if trimmed.chars().any(|character| character.is_control()) {
+        return Err("Target folder contains control characters".to_string());
+    }
+    let first = trimmed.chars().next().unwrap_or_default();
+    if first == '/' || first == '\\' {
+        return Err("Target folder must be a relative path".to_string());
+    }
+    if trimmed.contains(':') {
+        return Err("Target folder must not contain ':' or a drive prefix".to_string());
+    }
+    if trimmed.starts_with("//") || trimmed.starts_with("\\\\") {
+        return Err("Target folder must not be a UNC path".to_string());
+    }
+    if strict && trimmed.contains('\\') {
+        return Err("Target folder must use '/' separators".to_string());
+    }
+
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.contains("//") {
+        return Err("Target folder contains an empty path component".to_string());
+    }
+
+    let mut components = Vec::new();
+    for raw in normalized.split('/') {
+        let part = raw.trim();
+        if part.is_empty() {
+            return Err("Target folder contains an empty path component".to_string());
+        }
+        if part == "." || part == ".." {
+            return Err("Target folder must not contain '.' or '..' components".to_string());
+        }
+        if part.ends_with('.') || part.ends_with(' ') {
+            return Err("Target folder component ends with a dot or space".to_string());
+        }
+        if part.chars().count() > 64 {
+            return Err("Target folder component is too long".to_string());
+        }
+        if is_windows_reserved(part) {
+            return Err("Target folder uses a reserved device name".to_string());
+        }
+        let allowed = if strict {
+            part.chars()
+                .all(|character| character.is_ascii_alphanumeric() || matches!(character, ' ' | '_' | '-'))
+        } else {
+            part.chars().all(|character| {
+                character.is_alphanumeric()
+                    || matches!(
+                        character,
+                        ' ' | '_' | '-' | '.' | '&' | '\'' | '(' | ')' | '+' | ','
+                    )
+            })
+        };
+        if !allowed {
+            return Err(format!(
+                "Target folder component contains unsupported characters: {part}"
+            ));
+        }
+        components.push(part.to_string());
+    }
+
+    if components.is_empty() {
+        return Err("Target folder is empty".to_string());
+    }
+    if components.len() > MAX_TARGET_FOLDER_DEPTH {
+        return Err("Target folder is nested too deeply".to_string());
+    }
+    Ok(components)
+}
+
+/// Sanitise a suggested filename for `source_name` while guaranteeing the
+/// original file extension is preserved. Returns `None` when the suggestion is
+/// invalid or would change/hide the extension (callers then keep the baseline).
+pub fn suggested_name_for_source(source_name: &str, suggested_name: &str) -> Option<String> {
+    let trimmed = suggested_name.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return None;
+    }
+    let sanitized = safe_filename(trimmed);
+    if sanitized == "untitled" {
+        return None;
+    }
+    let source_extension = Path::new(source_name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let suggested_path = Path::new(&sanitized);
+    let suggested_extension = suggested_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+
+    if source_extension.is_empty() {
+        // A file without an extension must not be given one by an AI proposal.
+        if !suggested_extension.is_empty() {
+            return None;
+        }
+        return Some(sanitized);
+    }
+    if !source_extension.eq_ignore_ascii_case(suggested_extension) {
+        return None;
+    }
+    let stem = suggested_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if stem.trim().is_empty() {
+        return None;
+    }
+    Some(safe_filename(&format!(
+        "{stem}.{}",
+        source_extension.to_ascii_lowercase()
+    )))
+}
+
+/// Strip Windows verbatim prefixes (`\\?\C://…`, `\\?\UNC\…`) so paths
+/// stored in history and shown in the UI stay user-friendly.
+pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest.to_string());
+        }
+    }
+    path
+}
+
+/// Canonicalise an approved root folder and verify it is a directory.
+pub fn canonical_approved_root(approved_root: &Path) -> Result<PathBuf, String> {
+    let canonical = strip_verbatim_prefix(fs::canonicalize(approved_root).map_err(|error| {
+        format!(
+            "Approved root is not accessible ({}): {error}",
+            approved_root.display()
+        )
+    })?);
+    let metadata = fs::metadata(&canonical)
+        .map_err(|error| format!("Could not inspect approved root: {error}"))?;
+    if !metadata.is_dir() {
+        return Err(format!(
+            "Approved root is not a directory: {}",
+            approved_root.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+/// Canonicalise an existing regular file and verify it is strictly inside
+/// `approved_root`, rejecting symlinks at the final component.
+pub fn resolve_existing_within_root(
+    approved_root: &Path,
+    candidate: &Path,
+) -> Result<PathBuf, String> {
+    let canonical_root = canonical_approved_root(approved_root)?;
+    let metadata = fs::symlink_metadata(candidate)
+        .map_err(|error| format!("File is not accessible ({}): {error}", candidate.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing to operate on symlink: {}",
+            candidate.display()
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(format!(
+            "Not a regular file: {}",
+            candidate.display()
+        ));
+    }
+    let canonical = strip_verbatim_prefix(
+        fs::canonicalize(candidate)
+            .map_err(|error| format!("Could not resolve file path: {error}"))?,
+    );
+    if canonical == canonical_root || !canonical.starts_with(&canonical_root) {
+        return Err(format!(
+            "Path is outside the approved folder: {}",
+            candidate.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+/// Walk destination directory components under `canonical_root`, rejecting any
+/// existing symlink/junction component. Returns the final directory path.
+fn walk_safe_components(canonical_root: &Path, components: &[String]) -> Result<PathBuf, String> {
+    let mut current = canonical_root.to_path_buf();
+    for component in components {
+        let next = current.join(component);
+        match fs::symlink_metadata(&next) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(format!(
+                        "Refusing symlinked destination folder: {}",
+                        next.display()
+                    ));
+                }
+                if !metadata.is_dir() {
+                    return Err(format!(
+                        "Destination component is not a directory: {}",
+                        next.display()
+                    ));
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "Could not inspect destination folder ({}): {error}",
+                    next.display()
+                ))
+            }
+        }
+        current = next;
+    }
+    Ok(current)
+}
+
+/// Resolve a safe destination for moving `source` within `approved_root`.
+///
+/// * `target_folder` must be a short relative path (no drive/UNC prefix, no
+///   `..`, safe depth/length, no unsupported characters).
+/// * `source` must be a regular non-symlink file strictly inside the
+///   canonicalised `approved_root`.
+/// * every existing destination directory component must not be a symlink or
+///   junction; missing components will be created by the caller.
+/// * `suggested_name` is sanitised and must preserve the source extension.
+///
+/// Returns a non-colliding destination path (never overwrites an existing
+/// entry).
+pub fn resolve_safe_target(
+    approved_root: &Path,
+    source: &Path,
+    target_folder: &str,
+    suggested_name: &str,
+) -> Result<PathBuf, String> {
+    let canonical_root = canonical_approved_root(approved_root)?;
+    let components = validate_relative_folder(target_folder, false)?;
+    let canonical_source = resolve_existing_within_root(&canonical_root, source)?;
+
+    let destination_dir = walk_safe_components(&canonical_root, &components)?;
+
+    let source_name = canonical_source
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let filename = suggested_name_for_source(source_name, suggested_name).ok_or_else(|| {
+        format!("Refusing suggested name that changes or hides the file extension: {suggested_name}")
+    })?;
+    Ok(unique_path(&destination_dir, &filename))
+}
+
+/// Resolve the destination for restoring a recorded move, validating lexical
+/// containment inside `approved_root` and rejecting symlinked directories.
+/// Unlike [`resolve_safe_target`] this returns the exact recorded path so undo
+/// can detect conflicts instead of silently renaming with `_1`.
+pub fn resolve_restore_destination(
+    approved_root: &Path,
+    original_path: &Path,
+) -> Result<PathBuf, String> {
+    let canonical_root = canonical_approved_root(approved_root)?;
+    let relative = original_path
+        .strip_prefix(&canonical_root)
+        .or_else(|_| original_path.strip_prefix(approved_root))
+        .map_err(|_| {
+            format!(
+                "Recorded path is outside the approved folder: {}",
+                original_path.display()
+            )
+        })?;
+
+    let mut components: Vec<String> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(value) => {
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| "Recorded path is not valid UTF-8".to_string())?;
+                components.push(text.to_string());
+            }
+            _ => {
+                return Err("Recorded path contains an unsafe component".to_string());
+            }
+        }
+    }
+    let (filename, folder_components) = components
+        .split_last()
+        .ok_or_else(|| "Recorded path has no file name".to_string())?;
+    let folder = folder_components.join("/");
+    let validated = validate_relative_folder(&folder, false)?;
+    let directory = walk_safe_components(&canonical_root, &validated)?;
+    Ok(directory.join(safe_filename(filename)))
 }
 
 #[cfg(test)]
@@ -119,8 +529,22 @@ mod tests {
     }
 
     #[test]
+    fn reserved_device_names_and_long_names_are_neutralised() {
+        assert_eq!(safe_filename("CON"), "_CON");
+        assert_eq!(safe_filename("nul.txt"), "_nul.txt");
+        assert_eq!(safe_filename("COM1.log"), "_COM1.log");
+        assert_eq!(safe_filename("LPT9"), "_LPT9");
+        let long = format!("{}.pdf", "a".repeat(400));
+        let sanitized = safe_filename(&long);
+        assert!(sanitized.chars().count() <= MAX_FILENAME_LEN);
+        assert!(sanitized.ends_with(".pdf"));
+    }
+
+    #[test]
     fn collision_appends_suffix_before_extension() {
-        let taken: HashSet<String> = ["report.pdf".into(), "report_1.pdf".into()].into_iter().collect();
+        let taken: HashSet<String> = ["report.pdf".into(), "report_1.pdf".into()]
+            .into_iter()
+            .collect();
         let result = collision_safe_name("report.pdf", |name| taken.contains(name));
         assert_eq!(result, "report_2.pdf");
     }
@@ -143,6 +567,187 @@ mod tests {
         assert!(!path_within("C:/Downloads", "C:/Documents/invoice.pdf"));
         assert!(!path_within("C:/Downloads", "C:/DownloadsEvil/file.pdf"));
         assert!(!path_within("", "C:/Downloads/file.pdf"));
+    }
+
+    #[test]
+    fn path_containment_rejects_parent_traversal() {
+        assert!(!path_within(
+            "C:/Downloads",
+            "C:/Downloads/../Documents/secret.pdf"
+        ));
+        assert!(!path_within(
+            "C:/Downloads",
+            "C:\\Downloads\\..\\AppData\\evil.pdf"
+        ));
+        assert!(!path_within("C:/Downloads/..", "C:/Downloads/file.pdf"));
+    }
+
+    #[test]
+    fn relative_folder_validation_rejects_unsafe_targets() {
+        assert!(validate_relative_folder("Documents/Invoices", false).is_ok());
+        assert!(validate_relative_folder("Photos/2026/2026-03", true).is_ok());
+        assert!(validate_relative_folder("", false).unwrap().is_empty());
+
+        for bad in [
+            "D:/Sorted",
+            "C:\\Windows\\System32",
+            "\\\\server\\share\\folder",
+            "/etc",
+            "..",
+            "../outside",
+            "Documents/../../outside",
+            "Documents/./Invoices",
+            "Documents//Invoices",
+            "Documents/",
+            "bad:name",
+        ] {
+            assert!(
+                validate_relative_folder(bad, false).is_err(),
+                "should reject {bad}"
+            );
+        }
+        // Strict mode rejects characters outside the AI allowlist.
+        assert!(validate_relative_folder("Documents/Invoices!", true).is_err());
+        assert!(validate_relative_folder("Documents\\Invoices", true).is_err());
+        assert!(validate_relative_folder("a/b/c/d/e/f/g", false).is_err());
+    }
+
+    #[test]
+    fn suggested_names_must_keep_the_source_extension() {
+        assert_eq!(
+            suggested_name_for_source("scan.pdf", "2026 Invoice.pdf").as_deref(),
+            Some("2026 Invoice.pdf")
+        );
+        assert_eq!(
+            suggested_name_for_source("scan.PDF", "2026 Invoice.PDF").as_deref(),
+            Some("2026 Invoice.pdf")
+        );
+        assert!(suggested_name_for_source("scan.pdf", "2026 Invoice.exe").is_none());
+        assert!(suggested_name_for_source("scan.pdf", "2026 Invoice").is_none());
+        assert!(suggested_name_for_source("Makefile", "Makefile.exe").is_none());
+        assert!(suggested_name_for_source("scan.pdf", "../evil.pdf").is_none());
+    }
+
+    fn temp_test_dir(label: &str) -> PathBuf {
+        let unique = format!(
+            "tidylocal-util-{}-{}-{}",
+            label,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let root = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[cfg(windows)]
+    fn create_dir_link(link: &Path, target: &Path) -> bool {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+    #[cfg(unix)]
+    fn create_dir_link(link: &Path, target: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(all(not(windows), not(unix)))]
+    fn create_dir_link(_link: &Path, _target: &Path) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    fn create_file_link(link: &Path, target: &Path) -> bool {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+    #[cfg(unix)]
+    fn create_file_link(link: &Path, target: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(all(not(windows), not(unix)))]
+    fn create_file_link(_link: &Path, _target: &Path) -> bool {
+        false
+    }
+
+    #[test]
+    fn resolve_safe_target_accepts_valid_relative_targets() {
+        let root = temp_test_dir("valid");
+        let source = root.join("scan_0042.pdf");
+        fs::write(&source, b"DATA").unwrap();
+        let destination =
+            resolve_safe_target(&root, &source, "Documents/Invoices", "2026 Invoice.pdf").unwrap();
+        assert!(destination.starts_with(canonical_approved_root(&root).unwrap()));
+        assert!(destination.ends_with("Documents/Invoices/2026 Invoice.pdf"));
+
+        // Existing destination gets a collision-safe suffix.
+        fs::create_dir_all(root.join("Documents/Invoices")).unwrap();
+        fs::write(destination.clone(), b"EXISTING").unwrap();
+        let second =
+            resolve_safe_target(&root, &source, "Documents/Invoices", "2026 Invoice.pdf").unwrap();
+        assert!(second.ends_with("Documents/Invoices/2026 Invoice_1.pdf"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_safe_target_rejects_traversal_absolute_and_outside_sources() {
+        let root = temp_test_dir("reject");
+        let outside = temp_test_dir("outside");
+        let source = root.join("scan_0042.pdf");
+        let outside_source = outside.join("secret.pdf");
+        fs::write(&source, b"DATA").unwrap();
+        fs::write(&outside_source, b"SECRET").unwrap();
+
+        assert!(resolve_safe_target(&root, &source, "../outside", "a.pdf").is_err());
+        assert!(resolve_safe_target(&root, &source, "Documents/../../outside", "a.pdf").is_err());
+        assert!(resolve_safe_target(&root, &source, "D:/Sorted", "a.pdf").is_err());
+        assert!(resolve_safe_target(&root, &source, r"\\server\share", "a.pdf").is_err());
+        assert!(resolve_safe_target(&root, &source, "/etc", "a.pdf").is_err());
+        assert!(resolve_safe_target(&root, &outside_source, "Documents", "secret.pdf").is_err());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn resolve_safe_target_rejects_symlinked_destination_and_source() {
+        let root = temp_test_dir("symlink");
+        let outside = temp_test_dir("symtarget");
+        let source = root.join("scan_0042.pdf");
+        fs::write(&source, b"DATA").unwrap();
+        let outside_source = outside.join("secret.pdf");
+        fs::write(&outside_source, b"SECRET").unwrap();
+
+        // Symlinked destination directory that points outside the root.
+        if create_dir_link(&root.join("Linked"), &outside) {
+            assert!(
+                resolve_safe_target(&root, &source, "Linked", "a.pdf").is_err(),
+                "symlinked destination folder must be rejected"
+            );
+        }
+
+        // Symlinked source file that points outside the root.
+        if create_file_link(&root.join("alias.pdf"), &outside_source) {
+            assert!(
+                resolve_safe_target(&root, &root.join("alias.pdf"), "Documents", "alias.pdf")
+                    .is_err(),
+                "symlinked source file must be rejected"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn resolve_restore_destination_requires_recorded_paths_inside_root() {
+        let root = temp_test_dir("restore");
+        let outside = temp_test_dir("restoreoutside");
+        let inside = canonical_approved_root(&root).unwrap().join("Documents/Invoice.pdf");
+        let destination = resolve_restore_destination(&root, &inside).unwrap();
+        assert!(destination.ends_with("Documents/Invoice.pdf"));
+        assert!(resolve_restore_destination(&root, Path::new("D:/outside/Invoice.pdf")).is_err());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]

@@ -15,6 +15,7 @@ import {
   analyzeFiles,
   applyChanges as invokeApplyChanges,
   checkOllamaStatus,
+  clearCloudApiKey as invokeClearCloudApiKey,
   getHistory,
   getWatchStatus,
   loadSettings,
@@ -24,6 +25,7 @@ import {
   onScanProgress,
   onWatchEvent,
   pickDirectory,
+  saveCloudApiKey as invokeSaveCloudApiKey,
   saveSettings,
   scanDirectory,
   startWatching as invokeStartWatching,
@@ -98,6 +100,9 @@ interface AppStoreValue {
   addWatchedFolder: (path: string) => Promise<void>;
   removeWatchedFolder: (id: string) => void;
   toggleWatchedFolder: (id: string) => void;
+
+  saveCloudApiKey: (key: string) => Promise<void>;
+  clearCloudApiKey: () => Promise<void>;
 
   toast: Toast | null;
   dismissToast: () => void;
@@ -338,7 +343,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const paths = copies.map((file) => file.originalPath);
     const ids = new Set(copies.map((file) => file.id));
     try {
-      const result = await moveDuplicatesToTrash(paths);
+      const result = await moveDuplicatesToTrash(selectedFolder ?? "", paths);
       setFiles((previous) => previous.filter((file) => !ids.has(file.id)));
       setSelectedIds((previous) => new Set([...previous].filter((id) => !ids.has(id))));
       notify(
@@ -349,7 +354,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       notify(`Could not move duplicates to Trash: ${errorMessage(error)}`, "info");
     }
-  }, [files, notify]);
+  }, [files, selectedFolder, notify]);
 
   /** Real pipeline: native scan → Rust content extraction → tiered analysis. */
   const startScan = useCallback(async (folderOverride?: string) => {
@@ -386,7 +391,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         model: settings.analysisMode === "cloud" ? settings.cloudModel : ollama.activeModel,
         ollamaEndpoint: settings.ollamaEndpoint,
         cloudEndpoint: settings.cloudEndpoint,
-        cloudApiKey: settings.cloudApiKey,
         cloudModel: settings.cloudModel,
         customRules: settings.customRules,
       });
@@ -431,6 +435,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const applyChanges = useCallback(async () => {
     const chosen = files.filter((file) => selectedIds.has(file.id));
     if (chosen.length === 0) return;
+    if (isNative && !selectedFolder) {
+      notify("Choose the folder you scanned before applying changes.", "info");
+      return;
+    }
 
     const batchId = `batch-${Date.now()}`;
     const model =
@@ -438,6 +446,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
     try {
       const result = await invokeApplyChanges(
+        selectedFolder ?? "",
         batchId,
         chosen.map((file) => ({
           originalPath: file.originalPath,
@@ -462,15 +471,23 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       notify(`Apply failed: ${errorMessage(error)}`, "info");
     }
-  }, [files, selectedIds, settings.analysisMode, ollama.activeModel, refreshHistory, notify]);
+  }, [files, selectedIds, selectedFolder, isNative, settings.analysisMode, ollama.activeModel, refreshHistory, notify]);
 
   const undoBatch = useCallback(
     async (id: string) => {
       try {
         const result = await invokeUndoBatch(id);
         await refreshHistory();
+        const conflicts =
+          result.conflicts > 0
+            ? ` ${result.conflicts} file${result.conflicts === 1 ? "" : "s"} left in place because the original path is occupied.`
+            : "";
+        const failed =
+          result.failed > 0
+            ? ` ${result.failed} file${result.failed === 1 ? "" : "s"} could not be restored.`
+            : "";
         notify(
-          `Restored ${result.filesRestored} files and removed ${result.foldersRemoved} empty folders.`,
+          `Restored ${result.filesRestored} files and removed ${result.foldersRemoved} empty folders.${conflicts}${failed}`,
           "info",
         );
       } catch (error) {
@@ -479,6 +496,37 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     },
     [refreshHistory, notify],
   );
+
+  const saveCloudApiKey = useCallback(
+    async (key: string) => {
+      try {
+        const status = await invokeSaveCloudApiKey(key);
+        setSettings((previous) => ({
+          ...previous,
+          hasCloudApiKey: status.hasCloudApiKey,
+          cloudApiKeyMasked: status.cloudApiKeyMasked,
+        }));
+        notify("Cloud API key saved in your OS keychain.");
+      } catch (error) {
+        notify(`Could not save API key: ${errorMessage(error)}`, "info");
+      }
+    },
+    [notify],
+  );
+
+  const clearCloudApiKey = useCallback(async () => {
+    try {
+      const status = await invokeClearCloudApiKey();
+      setSettings((previous) => ({
+        ...previous,
+        hasCloudApiKey: status.hasCloudApiKey,
+        cloudApiKeyMasked: status.cloudApiKeyMasked,
+      }));
+      notify("Cloud API key removed from your OS keychain.");
+    } catch (error) {
+      notify(`Could not remove API key: ${errorMessage(error)}`, "info");
+    }
+  }, [notify]);
 
   // ----- Watch mode -------------------------------------------------------
 
@@ -666,6 +714,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addWatchedFolder,
       removeWatchedFolder,
       toggleWatchedFolder,
+      saveCloudApiKey,
+      clearCloudApiKey,
       toast,
       dismissToast: () => setToast(null),
     }),
@@ -701,6 +751,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addWatchedFolder,
       removeWatchedFolder,
       toggleWatchedFolder,
+      saveCloudApiKey,
+      clearCloudApiKey,
       toast,
     ],
   );

@@ -177,22 +177,35 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
             let content_date = find_date(&preview);
             let date = content_date.clone().unwrap_or(modified_date.clone());
 
-            // User rules always win over heuristics.
-            let matched_rule = custom_rules.iter().find(|rule| {
-                rule.enabled && matches_pattern(&rule.match_pattern, &file.name)
+            // User rules always win over heuristics. A rule with an unsafe
+            // destination (absolute, traversal, unsupported characters) is
+            // ignored so it can never influence a move target.
+            let matched_rule = custom_rules.iter().find_map(|rule| {
+                if !rule.enabled || !matches_pattern(&rule.match_pattern, &file.name) {
+                    return None;
+                }
+                match util::validate_relative_folder(&rule.destination, false) {
+                    Ok(components) if !components.is_empty() => Some((rule, components.join("/"))),
+                    Ok(_) => None,
+                    Err(error) => {
+                        log::warn!("Ignoring custom rule '{}': {error}", rule.name);
+                        None
+                    }
+                }
             });
 
-            if let Some(rule) = matched_rule {
+            if let Some((rule, destination)) = matched_rule {
+                let suggested_name = if cleaned.is_empty() {
+                    file.name.clone()
+                } else {
+                    format!("{}.{}", cleaned, extension)
+                };
                 return Suggestion {
                     id: file.id.clone(),
                     original_name: file.name.clone(),
                     original_path: file.path.clone(),
-                    suggested_name: if cleaned.is_empty() {
-                        file.name.clone()
-                    } else {
-                        format!("{}.{}", cleaned, extension)
-                    },
-                    target_folder: rule.destination.clone(),
+                    suggested_name: util::safe_filename(&suggested_name),
+                    target_folder: destination,
                     category,
                     confidence: 98,
                     reason: format!("Custom rule: {}", rule.name),
@@ -221,14 +234,14 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                 } else {
                     format!("{date} {cleaned}")
                 };
-                let suggested_name = match &camera {
+                let suggested_name = util::safe_filename(&match &camera {
                     Some(model)
                         if !cleaned.to_lowercase().contains(&model.to_lowercase()) =>
                     {
                         format!("{core} - {model}.{extension}")
                     }
                     _ => format!("{core}.{extension}"),
-                };
+                });
                 let reason = match (&camera, &exif_iso) {
                     (Some(model), Some(_)) => {
                         format!("EXIF DateTimeOriginal + {model} · zero-AI photo sort")
@@ -283,7 +296,7 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                 None => (String::new(), String::new(), false, false),
             };
 
-            let suggested_name = if !label.is_empty() {
+            let suggested_name = util::safe_filename(&if !label.is_empty() {
                 if cleaned.is_empty() || cleaned.to_lowercase().contains(&label.to_lowercase()) || cleaned.len() < 10 {
                     format!("{} {}.{}", date, label, extension)
                 } else {
@@ -293,7 +306,7 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                 file.name.clone()
             } else {
                 format!("{}.{}", cleaned, extension)
-            };
+            });
 
             let mut confidence: u8 = 62;
             if in_content {
@@ -554,6 +567,15 @@ mod tests {
         let result = analyze(&[file], &[]);
         assert_eq!(result[0].target_folder.is_empty(), true);
         assert!(!result[0].reason.contains("EXIF"));
+    }
+
+    #[test]
+    fn unsafe_custom_rule_destination_is_ignored() {
+        let files = [sample_file("ACME Invoice.pdf", "")];
+        let result = analyze(&files, &[rule("*acme*", "../Outside", true)]);
+        assert_eq!(result[0].target_folder, "Documents/Invoices");
+        let result = analyze(&files, &[rule("*acme*", "D:/Sorted", true)]);
+        assert_eq!(result[0].target_folder, "Documents/Invoices");
     }
 
     #[test]

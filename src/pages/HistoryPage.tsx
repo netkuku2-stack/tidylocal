@@ -59,6 +59,17 @@ export function HistoryPage() {
             {history.map((batch) => {
               const isExpanded = expanded === batch.id;
               const isRolledBack = batch.status === "rolled-back";
+              const canUndo = batch.status === "applied" || batch.status === "partial";
+              const statusLabel =
+                batch.status === "rolled-back"
+                  ? "Rolled back"
+                  : batch.status === "partial"
+                    ? "Partially applied"
+                    : batch.status === "pending"
+                      ? "Pending recovery"
+                      : batch.status === "failed"
+                        ? "Failed"
+                        : "Applied";
               return (
                 <div key={batch.id} className="tl-card overflow-hidden">
                   <button
@@ -79,8 +90,8 @@ export function HistoryPage() {
                           <span className="font-mono text-[12px] font-medium text-ink">
                             {batch.id}
                           </span>
-                          <Badge tone={isRolledBack ? "warn" : "good"}>
-                            {isRolledBack ? "Rolled back" : "Applied"}
+                          <Badge tone={isRolledBack || !canUndo ? "warn" : "good"}>
+                            {statusLabel}
                           </Badge>
                         </div>
                         <p className="mt-1 flex items-center gap-1.5 truncate font-mono text-[10.5px] text-ink-3">
@@ -117,12 +128,16 @@ export function HistoryPage() {
                         </p>
                         <Button
                           size="sm"
-                          variant={isRolledBack ? "secondary" : "danger"}
-                          disabled={isRolledBack}
+                          variant={canUndo ? "danger" : "secondary"}
+                          disabled={!canUndo}
                           onClick={() => undoBatch(batch.id)}
                           icon={<RotateCcw size={13} />}
                         >
-                          {isRolledBack ? "Already rolled back" : "Undo this batch"}
+                          {isRolledBack
+                            ? "Already rolled back"
+                            : canUndo
+                              ? "Undo this batch"
+                              : "Not undoable"}
                         </Button>
                       </div>
 

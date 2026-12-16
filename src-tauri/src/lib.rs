@@ -8,6 +8,7 @@ mod extract;
 pub mod mcp;
 mod models;
 mod rules;
+mod secrets;
 mod tray;
 mod util;
 mod watch;
@@ -22,7 +23,9 @@ use commands::{
     },
     ollama::check_ollama_status,
     scan::scan_directory,
-    settings::{load_settings, save_settings},
+    settings::{
+        clear_cloud_api_key, load_settings, save_cloud_api_key, save_settings,
+    },
     system::get_system_info,
     watch::{get_watch_status, start_watch, stop_watch},
 };
@@ -32,7 +35,6 @@ use watch::WatchState;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(WatchState::default())
@@ -46,6 +48,8 @@ pub fn run() {
             get_database_path,
             load_settings,
             save_settings,
+            save_cloud_api_key,
+            clear_cloud_api_key,
             start_watch,
             stop_watch,
             get_watch_status,
@@ -73,9 +77,17 @@ pub fn run() {
                 });
             }
 
-            // Resume watching on launch if it was enabled before.
+            // Reconcile any batch left pending by a crash, then resume
+            // watching on launch if it was enabled before.
             let boot_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
+                if let Ok(database) = db::database_path(&boot_handle) {
+                    match db::reconcile_pending_batches(&database) {
+                        Ok(0) => {}
+                        Ok(count) => log::info!("Reconciled {count} pending move(s) after restart"),
+                        Err(error) => log::warn!("Could not reconcile pending moves: {error}"),
+                    }
+                }
                 if let Ok(settings) = load_settings(boot_handle.clone()) {
                     let has_folders = settings.watched_folders.iter().any(|folder| folder.enabled);
                     if settings.auto_start_watch && has_folders {

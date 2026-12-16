@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <sub>Status: <strong>v0.1.0</strong> · release-ready · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
+  <sub>Status: <strong>v0.1.1</strong> · security &amp; reliability hardened · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
 </p>
 
 ---
@@ -209,7 +209,7 @@ Cursor uses the same `mcpServers` shape in its MCP settings. The server writes p
 
 ## Release pipeline
 
-Pushing a version tag (for example `git tag v0.1.0 && git push origin v0.1.0`) runs `.github/workflows/release.yml`, which uses `tauri-apps/tauri-action` to build and attach:
+Pushing a version tag (for example `git tag v0.1.1 && git push origin v0.1.1`) runs `.github/workflows/release.yml`, which uses `tauri-apps/tauri-action` to build and attach:
 
 - Windows: `.exe` (NSIS) and `.msi` (WiX)
 - macOS: `.dmg`
@@ -260,10 +260,14 @@ python3 scripts/record_demo_video.py     # .video-frames/raw/walkthrough.webm + 
 python3 scripts/build_demo_video.py      # assets/tidylocal-demo-2min.mp4 (1080p, 120 s, with audio)
 ```
 
-## Privacy notes
+## Privacy & Security
 
+- **v0.1.1 hardening:** cloud API keys live only in the OS keychain (never SQLite or the UI), every move is confined to the approved folder through canonical path containment (traversal, symlinks and cross-volume escapes rejected), and batches are journaled ahead in SQLite WAL mode (`pending` → `applied`) so a crash mid-move is reconciled safely on startup.
 - File contents never leave the machine in Rules or Local AI mode.
 - The SQLite database lives in the OS app-data directory and contains paths, not file contents.
+- Cloud API keys are stored in your OS keychain (Windows Credential Manager, macOS Keychain or Linux Secret Service), never in SQLite, and are never returned to the UI.
+- Every move is confined to the folder you explicitly approved: absolute destinations, `..` traversal, drive/UNC prefixes, symlinks and extension-changing names are rejected; AI output is validated against a strict allowlist and treated as untrusted input.
+- Moves are journalled as `pending` in SQLite before any file is touched, with crash reconciliation on startup.
 - Cloud mode is disabled until you enter an endpoint and key yourself.
 - Trashed duplicates remain recoverable from the operating system's Recycle Bin.
 - MCP tools never move files without `confirm: true`, and reject paths outside the folder they were given.
@@ -286,11 +290,11 @@ Created &amp; maintained by **Ermiyas Chane** ([@netkuku2-stack](https://github.
 
 ## Roadmap
 
-- [ ] Settings encryption / OS keychain for cloud API keys
+- [x] OS keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service) for cloud API keys
 - [ ] Universal macOS builds and code signing in CI
 - [ ] Rule import/export
 - [ ] Local vector index for semantic similarity
-- [x] Unit tests for Rust analysis, collision handling, EXIF paths and MCP tools
+- [x] Unit tests for Rust analysis, collision handling, EXIF paths, path containment, undo conflicts, DB journaling and MCP tools
 
 ## Contributing
 

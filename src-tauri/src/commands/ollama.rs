@@ -35,10 +35,23 @@ fn base_url(endpoint: &str) -> String {
     endpoint.trim().trim_end_matches('/').to_string()
 }
 
+fn valid_endpoint(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    trimmed.starts_with("http://") || trimmed.starts_with("https://")
+}
+
 /// Pings `/api/tags` and returns the installed models with real latency.
 #[tauri::command]
 pub async fn check_ollama_status(endpoint: String) -> OllamaSnapshot {
     let started = Instant::now();
+    if !valid_endpoint(&endpoint) {
+        return OllamaSnapshot {
+            connected: false,
+            models: Vec::new(),
+            latency_ms: None,
+            error: Some("Ollama endpoint must be an http:// or https:// URL".to_string()),
+        };
+    }
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(4))
         .build()
@@ -104,6 +117,9 @@ pub async fn generate(
     prompt: &str,
     images: Vec<String>,
 ) -> Result<String, String> {
+    if !valid_endpoint(endpoint) {
+        return Err("Ollama endpoint must be an http:// or https:// URL".to_string());
+    }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(180))
         .build()

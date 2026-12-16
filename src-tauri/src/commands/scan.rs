@@ -32,6 +32,8 @@ const SKIP_DIRECTORIES: &[&str] = &[
     "$Recycle.Bin",
 ];
 const PARTIAL_READ_BYTES: usize = 64 * 1024;
+/// Default cap on how many files a single scan collects.
+const MAX_SCAN_FILES: usize = 5000;
 
 #[cfg(windows)]
 fn hidden_by_attribute(path: &Path) -> bool {
@@ -63,14 +65,22 @@ fn skip_entry(path: &Path) -> bool {
 }
 
 fn collect_paths(root: &Path, recursive: bool) -> Vec<PathBuf> {
+    collect_paths_with_limit(root, recursive, MAX_SCAN_FILES)
+}
+
+fn collect_paths_with_limit(root: &Path, recursive: bool, limit: usize) -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
     if recursive {
         for entry in WalkDir::new(root)
             .max_depth(8)
+            .follow_links(false)
             .into_iter()
             .filter_entry(|item| !skip_entry(item.path()))
         {
+            if paths.len() >= limit {
+                break;
+            }
             if let Ok(entry) = entry {
                 if entry.file_type().is_file() {
                     paths.push(entry.into_path());
@@ -79,9 +89,13 @@ fn collect_paths(root: &Path, recursive: bool) -> Vec<PathBuf> {
         }
     } else if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                paths.push(path);
+            if paths.len() >= limit {
+                break;
+            }
+            // Do not follow symlinks in top-level scans either.
+            let is_file = entry.file_type().map(|kind| kind.is_file()).unwrap_or(false);
+            if is_file {
+                paths.push(entry.path());
             }
         }
     }
@@ -286,4 +300,31 @@ pub fn scan_directory(
             },
         );
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_collection_respects_the_file_cap() {
+        let unique = format!(
+            "tidylocal-scan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let root = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..5 {
+            fs::write(root.join(format!("file_{index}.txt")), b"x").unwrap();
+        }
+        let collected = collect_paths_with_limit(&root, false, 3);
+        assert_eq!(collected.len(), 3);
+        let all = collect_paths_with_limit(&root, false, 100);
+        assert_eq!(all.len(), 5);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

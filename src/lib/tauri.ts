@@ -7,6 +7,7 @@ import type {
   AppSettings,
   ApplyChange,
   ApplyResult,
+  CloudKeyStatus,
   FileMeta,
   HistoryRecord,
   OllamaSnapshot,
@@ -60,6 +61,18 @@ export async function pickDirectory(): Promise<string | null> {
 }
 
 export async function openExternal(url: string): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    console.error("TidyLocal: refused to open malformed URL");
+    return;
+  }
+  // Only web and mail links are ever handed to the OS opener.
+  if (!["http:", "https:", "mailto:"].includes(parsed.protocol)) {
+    console.error("TidyLocal: refused to open unsupported URL scheme", parsed.protocol);
+    return;
+  }
   if (!isTauri()) {
     window.open(url, "_blank", "noopener,noreferrer");
     return;
@@ -148,6 +161,7 @@ export async function checkOllamaStatus(endpoint: string): Promise<OllamaSnapsho
 }
 
 export async function applyChanges(
+  root: string,
   batchId: string,
   changes: ApplyChange[],
   model: string,
@@ -175,9 +189,10 @@ export async function applyChanges(
       status: "applied",
       entries,
     });
-    return { batchId, filesChanged: changes.length, skipped: 0 };
+    return { batchId, filesChanged: changes.length, skipped: 0, status: "applied" };
   }
   return invoke<ApplyResult>("apply_changes", {
+    root,
     batchId,
     changes,
     model,
@@ -188,7 +203,16 @@ export async function undoBatch(batchId: string): Promise<UndoResult> {
   if (!isTauri()) {
     const batch = previewHistory().find((record) => record.id === batchId);
     if (!batch || batch.status === "rolled-back") {
-      return { batchId, filesRestored: 0, foldersRemoved: 0 };
+      return {
+        batchId,
+        filesRestored: 0,
+        foldersRemoved: 0,
+        conflicts: 0,
+        failed: 0,
+        alreadyRestored: 0,
+        status: "rolled-back",
+        outcomes: [],
+      };
     }
     batch.status = "rolled-back";
     const folders = new Set(batch.entries.map((entry) => entry.targetFolder));
@@ -196,6 +220,16 @@ export async function undoBatch(batchId: string): Promise<UndoResult> {
       batchId,
       filesRestored: batch.entries.length,
       foldersRemoved: folders.size,
+      conflicts: 0,
+      failed: 0,
+      alreadyRestored: 0,
+      status: "rolled-back",
+      outcomes: batch.entries.map((entry) => ({
+        originalPath: entry.originalPath,
+        newPath: entry.newPath,
+        status: "restored",
+        message: null,
+      })),
     };
   }
   return invoke<UndoResult>("undo_batch", { batchId });
@@ -296,9 +330,27 @@ export async function onHistoryUpdated(handler: () => void): Promise<() => void>
   return listen("tidylocal://history-updated", handler);
 }
 
-export async function moveDuplicatesToTrash(paths: string[]): Promise<TrashResult> {
+export async function moveDuplicatesToTrash(
+  root: string,
+  paths: string[],
+): Promise<TrashResult> {
   if (!isTauri()) return { moved: paths.length, skipped: 0 };
-  return invoke<TrashResult>("move_duplicates_to_trash", { paths });
+  return invoke<TrashResult>("move_duplicates_to_trash", { root, paths });
+}
+
+export async function saveCloudApiKey(key: string): Promise<CloudKeyStatus> {
+  if (!isTauri()) {
+    return {
+      hasCloudApiKey: true,
+      cloudApiKeyMasked: `••••••••${key.slice(-4)}`,
+    };
+  }
+  return invoke<CloudKeyStatus>("save_cloud_api_key", { key });
+}
+
+export async function clearCloudApiKey(): Promise<CloudKeyStatus> {
+  if (!isTauri()) return { hasCloudApiKey: false, cloudApiKeyMasked: null };
+  return invoke<CloudKeyStatus>("clear_cloud_api_key");
 }
 
 export async function getSystemInfo(): Promise<SystemInfo> {
@@ -311,7 +363,7 @@ export async function getSystemInfo(): Promise<SystemInfo> {
         : /Linux/i.test(agent)
           ? "linux"
           : "browser";
-    return { os, arch: "browser", appVersion: "0.1.0" };
+    return { os, arch: "browser", appVersion: "0.1.1" };
   }
   return invoke<SystemInfo>("get_system_info");
 }

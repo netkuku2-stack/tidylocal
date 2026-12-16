@@ -54,7 +54,6 @@ pub struct AnalysisOptions {
     pub model: String,
     pub ollama_endpoint: String,
     pub cloud_endpoint: String,
-    pub cloud_api_key: String,
     pub cloud_model: String,
     pub custom_rules: Vec<AnalysisRule>,
 }
@@ -90,6 +89,18 @@ pub struct ApplyResult {
     pub batch_id: String,
     pub files_changed: usize,
     pub skipped: usize,
+    /// `applied` when every selected file moved, `partial` otherwise.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoOutcome {
+    pub original_path: String,
+    pub new_path: String,
+    /// restored | already-restored | conflict | missing | failed
+    pub status: String,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,6 +109,22 @@ pub struct UndoResult {
     pub batch_id: String,
     pub files_restored: usize,
     pub folders_removed: usize,
+    /// Entries left in place because the original path is occupied.
+    pub conflicts: usize,
+    /// Entries that could not be restored (missing source / move error).
+    pub failed: usize,
+    /// Entries that were already back at their original location.
+    pub already_restored: usize,
+    /// `rolled-back`, `partial`, or the unchanged batch status.
+    pub status: String,
+    pub outcomes: Vec<UndoOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudKeyStatus {
+    pub has_cloud_api_key: bool,
+    pub cloud_api_key_masked: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -158,7 +185,6 @@ pub struct AppSettingsSnapshot {
     pub default_model: String,
     pub analysis_mode: String,
     pub cloud_endpoint: String,
-    pub cloud_api_key: String,
     pub cloud_model: String,
     pub recursive_scan: bool,
     pub dry_run_by_default: bool,
@@ -170,6 +196,12 @@ pub struct AppSettingsSnapshot {
     pub watch_auto_apply: bool,
     /// The first-run welcome modal is shown until this is true.
     pub has_completed_onboarding: bool,
+    /// Whether an API key is stored in the OS keychain (never the key itself).
+    #[serde(default)]
+    pub has_cloud_api_key: bool,
+    /// Masked preview such as `••••••••abcd`, derived at load time.
+    #[serde(default)]
+    pub cloud_api_key_masked: Option<String>,
 }
 
 impl Default for AppSettingsSnapshot {
@@ -179,7 +211,6 @@ impl Default for AppSettingsSnapshot {
             default_model: "llama3.2".into(),
             analysis_mode: "rules".into(),
             cloud_endpoint: "https://api.openai.com/v1".into(),
-            cloud_api_key: String::new(),
             cloud_model: "gpt-4o-mini".into(),
             recursive_scan: false,
             dry_run_by_default: true,
@@ -190,6 +221,8 @@ impl Default for AppSettingsSnapshot {
             minimize_to_tray: true,
             watch_auto_apply: true,
             has_completed_onboarding: false,
+            has_cloud_api_key: false,
+            cloud_api_key_masked: None,
         }
     }
 }
@@ -210,7 +243,6 @@ impl AppSettingsSnapshot {
             model: self.effective_model(),
             ollama_endpoint: self.ollama_endpoint.clone(),
             cloud_endpoint: self.cloud_endpoint.clone(),
-            cloud_api_key: self.cloud_api_key.clone(),
             cloud_model: self.cloud_model.clone(),
             custom_rules: self.custom_rules.clone(),
         }

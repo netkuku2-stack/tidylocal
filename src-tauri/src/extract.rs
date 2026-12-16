@@ -13,6 +13,12 @@ use image::ImageOutputFormat;
 
 const PREVIEW_LIMIT: usize = 1500;
 const THUMBNAIL_SIZE: u32 = 320;
+/// Plain-text previews only read the first 8 KB of a file.
+const PLAIN_TEXT_READ_LIMIT: u64 = 8 * 1024;
+/// Maximum decompressed size of `word/document.xml` inside a DOCX/ODT file.
+const DOCX_XML_LIMIT: u64 = 2 * 1024 * 1024;
+/// PDFs and images larger than this are skipped instead of decoded.
+const MAX_PARSE_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
 /// Metadata that lets Tier 1 sort photos with zero AI and zero network calls.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -133,8 +139,18 @@ fn normalize_whitespace(input: &str, limit: usize) -> String {
     output.trim().to_string()
 }
 
+fn within_parse_limit(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|metadata| metadata.len() <= MAX_PARSE_FILE_BYTES)
+        .unwrap_or(false)
+}
+
 fn read_plain_text(path: &Path, limit: usize) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(PLAIN_TEXT_READ_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
     let text = String::from_utf8_lossy(&bytes);
     Some(normalize_whitespace(&text, limit))
 }
@@ -144,6 +160,9 @@ fn read_plain_text(path: &Path, limit: usize) -> Option<String> {
 fn extract_pdf(path: &Path, limit: usize) -> Option<String> {
     use lopdf::Document;
 
+    if !within_parse_limit(path) {
+        return None;
+    }
     let document = Document::load(path).ok()?;
     let pages: Vec<u32> = document.get_pages().keys().copied().collect();
     let text = document.extract_text(&pages).ok()?;
@@ -204,11 +223,18 @@ fn strip_xml(xml: &str, limit: usize) -> String {
 }
 
 fn extract_docx(path: &Path, limit: usize) -> Option<String> {
+    if !within_parse_limit(path) {
+        return None;
+    }
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut entry = archive.by_name("word/document.xml").ok()?;
-    let mut xml = String::new();
-    entry.read_to_string(&mut xml).ok()?;
+    let entry = archive.by_name("word/document.xml").ok()?;
+    let mut bytes = Vec::new();
+    entry
+        .take(DOCX_XML_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let xml = String::from_utf8_lossy(&bytes);
     Some(strip_xml(&xml, limit))
 }
 
@@ -226,6 +252,9 @@ pub fn extract_text(path: &Path, extension: &str) -> Option<String> {
 
 /// Resized JPEG thumbnail encoded as base64 for Ollama vision models.
 pub fn make_thumbnail(path: &Path) -> Option<String> {
+    if !within_parse_limit(path) {
+        return None;
+    }
     let decoded = image::open(path).ok()?;
     let thumbnail = decoded.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
     let mut buffer = Vec::new();
@@ -247,6 +276,44 @@ mod tests {
         for extension in ["png", "gif", "pdf", "docx", ""] {
             assert!(!exif_supported(extension), "{extension} should be skipped");
         }
+    }
+
+    #[test]
+    fn plain_text_reads_are_capped_at_eight_kilobytes() {
+        let unique = format!(
+            "tidylocal-extract-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        let mut contents = vec![b' '; PLAIN_TEXT_READ_LIMIT as usize];
+        contents.extend_from_slice(b"MARKER_AFTER_CAP");
+        fs::write(&path, &contents).unwrap();
+        let preview = read_plain_text(&path, PREVIEW_LIMIT).unwrap();
+        assert!(!preview.contains("MARKER_AFTER_CAP"));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn oversized_pdf_and_image_files_are_skipped() {
+        let unique = format!(
+            "tidylocal-extract-big-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_PARSE_FILE_BYTES + 1).unwrap();
+        assert!(!within_parse_limit(&path));
+        assert!(extract_pdf(&path, PREVIEW_LIMIT).is_none());
+        assert!(make_thumbnail(&path).is_none());
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

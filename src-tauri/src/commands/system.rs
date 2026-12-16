@@ -26,7 +26,7 @@ mod tests {
     #[test]
     fn system_info_reports_the_bundled_version() {
         let info = get_system_info();
-        assert_eq!(info.app_version, "0.1.0");
+        assert_eq!(info.app_version, env!("CARGO_PKG_VERSION"));
         assert!(!info.os.is_empty());
         assert!(!info.arch.is_empty());
     }

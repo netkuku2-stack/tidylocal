@@ -60,7 +60,6 @@ export interface AnalysisOptions {
   model: string;
   ollamaEndpoint: string;
   cloudEndpoint: string;
-  cloudApiKey: string;
   cloudModel: string;
   customRules: CustomRule[];
 }
@@ -90,13 +89,39 @@ export interface ApplyResult {
   batchId: string;
   filesChanged: number;
   skipped: number;
+  status: string;
+}
+
+export interface UndoOutcome {
+  originalPath: string;
+  newPath: string;
+  /** restored | already-restored | conflict | missing | failed */
+  status: string;
+  message: string | null;
 }
 
 export interface UndoResult {
   batchId: string;
   filesRestored: number;
   foldersRemoved: number;
+  conflicts: number;
+  failed: number;
+  alreadyRestored: number;
+  status: string;
+  outcomes: UndoOutcome[];
 }
+
+export interface CloudKeyStatus {
+  hasCloudApiKey: boolean;
+  cloudApiKeyMasked: string | null;
+}
+
+export type BatchStatus =
+  | "pending"
+  | "applied"
+  | "partial"
+  | "rolled-back"
+  | "failed";
 
 export interface CategorySummary {
   category: FileCategory;
@@ -133,7 +158,7 @@ export interface HistoryBatch {
   sourceFolder: string;
   filesChanged: number;
   model: string;
-  status: "applied" | "rolled-back";
+  status: BatchStatus;
   entries: FileAnalysisItem[];
 }
 
@@ -153,7 +178,7 @@ export interface HistoryRecord {
   sourceFolder: string;
   model: string;
   filesChanged: number;
-  status: "applied" | "rolled-back";
+  status: BatchStatus;
   entries: HistoryEntry[];
 }
 
@@ -176,8 +201,11 @@ export interface AppSettings {
   defaultModel: string;
   analysisMode: AnalysisMode;
   cloudEndpoint: string;
-  cloudApiKey: string;
   cloudModel: string;
+  /** Whether a key is stored in the OS keychain (the raw key never reaches the UI). */
+  hasCloudApiKey: boolean;
+  /** Masked preview such as "••••••••abcd", derived by the backend. */
+  cloudApiKeyMasked: string | null;
   recursiveScan: boolean;
   dryRunByDefault: boolean;
   autoStartWatch: boolean;

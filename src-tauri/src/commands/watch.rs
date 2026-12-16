@@ -150,9 +150,19 @@ async fn process_detected(
         suggested_name: suggestion.suggested_name.clone(),
         target_folder: suggestion.target_folder.clone(),
     };
+    // The approved root for an unattended watch move is the watched folder
+    // that contains the detected file (never an AI-supplied destination).
+    let approved_root = if folder.is_empty() {
+        path.parent()
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        folder.clone()
+    };
 
     match apply_changes(
         app.clone(),
+        approved_root,
         batch_id.clone(),
         vec![change],
         settings.effective_model(),

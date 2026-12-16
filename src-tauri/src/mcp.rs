@@ -23,7 +23,7 @@ use crate::{
 };
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
-const APP_VERSION: &str = "0.1.0";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,8 +50,6 @@ struct PreviewArgs {
     ollama_endpoint: Option<String>,
     #[serde(default)]
     cloud_endpoint: Option<String>,
-    #[serde(default)]
-    cloud_api_key: Option<String>,
     #[serde(default)]
     custom_rules: Vec<AnalysisRule>,
 }
@@ -118,7 +116,6 @@ pub fn tools_list() -> Value {
                         "model": { "type": "string" },
                         "ollamaEndpoint": { "type": "string" },
                         "cloudEndpoint": { "type": "string" },
-                        "cloudApiKey": { "type": "string" },
                         "customRules": {
                             "type": "array",
                             "items": { "type": "object" }
@@ -172,7 +169,6 @@ fn analysis_options(args: &PreviewArgs) -> AnalysisOptions {
             .cloud_endpoint
             .clone()
             .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
-        cloud_api_key: args.cloud_api_key.clone().unwrap_or_default(),
         cloud_model: args
             .model
             .clone()
@@ -233,7 +229,13 @@ async fn organize_folder(arguments: &Value) -> Result<String, String> {
         &Uuid::new_v4().to_string()[..8]
     );
     let database = db::database_path_standalone()?;
-    let result = apply_changes_with(Some(&database), batch_id.clone(), args.changes, model)?;
+    let result = apply_changes_with(
+        Some(&database),
+        std::path::Path::new(&args.path),
+        batch_id.clone(),
+        args.changes,
+        model,
+    )?;
 
     serde_json::to_string_pretty(&json!({
         "batchId": batch_id,
@@ -399,6 +401,41 @@ mod tests {
         .expect("response");
         assert_eq!(response["error"]["code"], -32601);
         assert_eq!(response["id"], "abc");
+    }
+
+    #[test]
+    fn tool_schema_never_requests_a_cloud_api_key() {
+        let rendered = tools_list().to_string();
+        assert!(!rendered.contains("cloudApiKey"));
+        assert!(!rendered.contains("cloud_api_key"));
+    }
+
+    #[tokio::test]
+    async fn organize_tool_rejects_parent_traversal_original_paths() {
+        let response = handle_request(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "organize_folder",
+                "arguments": {
+                    "path": "C:/Downloads",
+                    "changes": [{
+                        "originalPath": "C:/Downloads/../Documents/secret.pdf",
+                        "suggestedName": "secret.pdf",
+                        "targetFolder": "Documents"
+                    }],
+                    "confirm": true
+                }
+            }
+        }))
+        .await
+        .expect("response");
+        assert_eq!(response["result"]["isError"], true);
+        assert!(response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Refusing move outside"));
     }
 
     #[tokio::test]

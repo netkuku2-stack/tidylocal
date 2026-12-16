@@ -50,9 +50,13 @@ export function SettingsPage() {
     ollama,
     setActiveModel,
     refreshOllama,
+    saveCloudApiKey,
+    clearCloudApiKey,
   } = useApp();
 
   const [checking, setChecking] = useState(false);
+  const [cloudKeyInput, setCloudKeyInput] = useState("");
+  const [savingCloudKey, setSavingCloudKey] = useState(false);
   const [databasePath, setDatabasePath] = useState<string | null>(null);
   const [ruleName, setRuleName] = useState("");
   const [ruleMatch, setRuleMatch] = useState("");
@@ -189,15 +193,50 @@ export function SettingsPage() {
                 placeholder="gpt-4o-mini"
                 className="tl-control h-9 px-3 font-mono text-[11px] outline-none placeholder:text-ink-3"
               />
-              <input
-                type="password"
-                value={settings.cloudApiKey}
-                onChange={(event) => updateSettings({ cloudApiKey: event.target.value })}
-                placeholder="API key (stored locally)"
-                className="tl-control h-9 px-3 font-mono text-[11px] outline-none placeholder:text-ink-3 sm:col-span-2"
-              />
+              <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={cloudKeyInput}
+                  onChange={(event) => setCloudKeyInput(event.target.value)}
+                  placeholder={
+                    settings.hasCloudApiKey
+                      ? "Enter a new key to replace the saved one"
+                      : "API key — saved in your OS keychain"
+                  }
+                  className="tl-control h-9 min-w-[220px] flex-1 px-3 font-mono text-[11px] outline-none placeholder:text-ink-3"
+                />
+                <Button
+                  size="sm"
+                  loading={savingCloudKey}
+                  disabled={!cloudKeyInput.trim()}
+                  onClick={() => {
+                    const key = cloudKeyInput.trim();
+                    if (!key) return;
+                    setSavingCloudKey(true);
+                    void saveCloudApiKey(key).finally(() => {
+                      setCloudKeyInput("");
+                      setSavingCloudKey(false);
+                    });
+                  }}
+                >
+                  Save key
+                </Button>
+                {settings.hasCloudApiKey && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void clearCloudApiKey()}
+                  >
+                    Remove key
+                  </Button>
+                )}
+              </div>
               <p className="text-[10px] leading-[1.5] text-ink-3 sm:col-span-2">
-                Cloud mode is opt-in only. File contents are sent to this endpoint when you scan — never in Rules or Local AI mode.
+                {settings.hasCloudApiKey
+                  ? `Key stored in your OS keychain${settings.cloudApiKeyMasked ? ` (${settings.cloudApiKeyMasked})` : ""} — never written to SQLite or returned to the interface.`
+                  : "No cloud key stored. Keys are kept in your OS keychain (Windows Credential Manager, macOS Keychain or Linux Secret Service), never in SQLite."}
+                {" "}Cloud mode is opt-in only. File contents are sent to this endpoint when you scan — never in Rules or Local AI mode.
               </p>
             </div>
           )}
