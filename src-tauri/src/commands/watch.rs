@@ -4,11 +4,12 @@
 //! the same reversible, SQLite-logged path as a manual apply.
 
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex,
+        LazyLock, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -26,9 +27,143 @@ use crate::{
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(250);
+/// Watcher events for files TidyLocal itself just moved are ignored for this
+/// long, covering the 2s debounce plus delayed OS notifications.
+const RECENT_MOVE_TTL: Duration = Duration::from_secs(10);
 const TEMP_EXTENSIONS: &[&str] = &[
     "crdownload", "part", "partial", "tmp", "temp", "download", "!ut",
 ];
+/// Top-level folders TidyLocal sorts into. Even if an OS reports events from
+/// inside them, files there are never treated as new downloads.
+const GENERATED_FOLDER_NAMES: &[&str] = &[
+    "documents",
+    "images",
+    "archives",
+    "code",
+    "photos",
+    "media",
+    "installers",
+    "pictures",
+    "finance",
+    "videos",
+    "audio",
+    "music",
+    "spreadsheets",
+];
+
+#[derive(Default)]
+struct RecentMoves {
+    recently_moved: HashSet<PathBuf>,
+    moved_at: HashMap<PathBuf, Instant>,
+}
+
+impl RecentMoves {
+    fn prune(&mut self, now: Instant) {
+        let expired: Vec<PathBuf> = self
+            .moved_at
+            .iter()
+            .filter(|(_, recorded)| now.saturating_duration_since(**recorded) >= RECENT_MOVE_TTL)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in expired {
+            self.recently_moved.remove(&path);
+            self.moved_at.remove(&path);
+        }
+    }
+
+    fn insert(&mut self, path: PathBuf, now: Instant) {
+        self.prune(now);
+        self.moved_at.insert(path.clone(), now);
+        self.recently_moved.insert(path);
+    }
+
+    fn contains(&mut self, path: &Path, now: Instant) -> bool {
+        self.prune(now);
+        self.recently_moved.contains(path)
+    }
+}
+
+static RECENT_MOVES: LazyLock<Mutex<RecentMoves>> =
+    LazyLock::new(|| Mutex::new(RecentMoves::default()));
+
+/// Normalise a path for cross-platform comparisons in the watcher registry:
+/// strip Windows verbatim prefixes and compare case-insensitively on Windows.
+fn normalize_tracked_path(path: &Path) -> PathBuf {
+    let stripped = crate::util::strip_verbatim_prefix(path.to_path_buf());
+    #[cfg(windows)]
+    {
+        PathBuf::from(stripped.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        stripped
+    }
+}
+
+/// Record destination paths written by a move (`apply_changes` / undo) so the
+/// watcher completely ignores their events for [`RECENT_MOVE_TTL`].
+pub(crate) fn record_recent_moves<I>(paths: I)
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    let now = Instant::now();
+    let mut registry = RECENT_MOVES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for path in paths {
+        registry.insert(normalize_tracked_path(&path), now);
+    }
+}
+
+pub(crate) fn was_recently_moved(path: &Path) -> bool {
+    let key = normalize_tracked_path(path);
+    let now = Instant::now();
+    let mut registry = RECENT_MOVES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    registry.contains(&key, now)
+}
+
+fn is_generated_folder_name(name: &str) -> bool {
+    GENERATED_FOLDER_NAMES
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(name))
+}
+
+/// True only for files sitting directly in one of the watched root folders.
+fn is_top_level_watch_path(path: &Path, roots: &[PathBuf]) -> bool {
+    let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    if file_name.is_empty() || file_name.starts_with('.') {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let parent_key = normalize_tracked_path(parent);
+    roots
+        .iter()
+        .any(|root| normalize_tracked_path(root) == parent_key)
+}
+
+/// True when `path` sits inside a category subfolder TidyLocal creates.
+fn path_in_generated_subfolder(path: &Path, roots: &[PathBuf]) -> bool {
+    let path_key = normalize_tracked_path(path);
+    for root in roots {
+        let root_key = normalize_tracked_path(root);
+        if let Ok(relative) = path_key.strip_prefix(&root_key) {
+            let mut components = relative.components();
+            if let Some(Component::Normal(first)) = components.next() {
+                if is_generated_folder_name(&first.to_string_lossy()) && components.next().is_some()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 
 #[derive(Default)]
 pub struct WatchState {
@@ -88,7 +223,7 @@ async fn process_detected(
         .unwrap_or("unknown")
         .to_string();
 
-    if !path.is_file() || is_temp_file(&name) {
+    if !path.is_file() || is_temp_file(&name) || was_recently_moved(path) {
         return;
     }
 
@@ -223,13 +358,31 @@ pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<Watc
     let state = app.state::<WatchState>();
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let (sender, mut receiver) = mpsc::unbounded_channel::<PathBuf>();
+    let watch_roots: Vec<PathBuf> = folders
+        .iter()
+        .map(|folder| {
+            let path = Path::new(&folder.path);
+            crate::util::strip_verbatim_prefix(
+                fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            )
+        })
+        .collect();
 
+    let event_roots = watch_roots.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result {
             if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
                 return;
             }
             for path in event.paths {
+                // Ignore moves TidyLocal itself performed and anything not
+                // directly inside a watched root (subfolders are outputs).
+                if was_recently_moved(&path)
+                    || path_in_generated_subfolder(&path, &event_roots)
+                    || !is_top_level_watch_path(&path, &event_roots)
+                {
+                    continue;
+                }
                 let name = path
                     .file_name()
                     .and_then(|value| value.to_str())
@@ -243,14 +396,11 @@ pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<Watc
     })
     .map_err(|error| format!("Could not start file watcher: {error}"))?;
 
-    let mode = if settings.recursive_scan {
-        RecursiveMode::Recursive
-    } else {
-        RecursiveMode::NonRecursive
-    };
+    // Watch mode only reacts to new files arriving at the top level of each
+    // watched folder. Sorted output subfolders must never feed back in.
     for folder in &folders {
         watcher
-            .watch(Path::new(&folder.path), mode)
+            .watch(Path::new(&folder.path), RecursiveMode::NonRecursive)
             .map_err(|error| format!("Could not watch {}: {error}", folder.path))?;
     }
 
@@ -263,6 +413,7 @@ pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<Watc
     let task_app = app.clone();
     let task_settings = settings.clone();
     let task_folders = folders.clone();
+    let task_roots = watch_roots;
     tauri::async_runtime::spawn(async move {
         let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
         loop {
@@ -287,6 +438,12 @@ pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<Watc
                 .collect();
             for path in ready {
                 pending.remove(&path);
+                if was_recently_moved(&path)
+                    || path_in_generated_subfolder(&path, &task_roots)
+                    || !is_top_level_watch_path(&path, &task_roots)
+                {
+                    continue;
+                }
                 process_detected(&task_app, &path, &task_settings, &task_folders).await;
             }
         }
@@ -324,4 +481,61 @@ pub fn get_watch_status(app: AppHandle) -> Result<WatchStatus, String> {
         running: state.running.load(Ordering::SeqCst),
         folders: settings.watched_folders,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recently_moved_destinations_are_ignored_for_ten_seconds() {
+        let path = std::env::temp_dir().join(format!(
+            "tidylocal-recent-move-{}-{}.pdf",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        record_recent_moves(std::iter::once(path.clone()));
+        assert!(was_recently_moved(&path));
+
+        let base = Instant::now();
+        let key = normalize_tracked_path(&path);
+        let mut registry = RecentMoves::default();
+        registry.insert(key.clone(), base);
+        assert!(registry.contains(&key, base + Duration::from_secs(9)));
+        assert!(
+            !registry.contains(&key, base + RECENT_MOVE_TTL + Duration::from_millis(1)),
+            "entries must expire after the 10-second TTL"
+        );
+        assert!(registry.recently_moved.is_empty());
+    }
+
+    #[test]
+    fn only_top_level_files_in_watched_roots_are_observed() {
+        let root = std::env::temp_dir().join("tidylocal-watch-root-test");
+        let roots = vec![root.clone()];
+
+        assert!(is_top_level_watch_path(&root.join("new.pdf"), &roots));
+        assert!(!is_top_level_watch_path(
+            &root.join("Documents").join("moved.pdf"),
+            &roots
+        ));
+        assert!(!is_top_level_watch_path(&root.join("Documents").join("2026").join("x.pdf"), &roots));
+        assert!(!is_top_level_watch_path(&root, &roots));
+        assert!(!is_top_level_watch_path(&root.join(".hidden.pdf"), &roots));
+        assert!(!is_top_level_watch_path(&root.join("new.pdf"), &[]));
+
+        assert!(path_in_generated_subfolder(
+            &root.join("Documents").join("moved.pdf"),
+            &roots
+        ));
+        assert!(path_in_generated_subfolder(
+            &root.join("Photos").join("2026").join("a.jpg"),
+            &roots
+        ));
+        assert!(!path_in_generated_subfolder(&root.join("new.pdf"), &roots));
+        assert!(!path_in_generated_subfolder(
+            &root.join("Documents.pdf"),
+            &roots
+        ));
+    }
 }

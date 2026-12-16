@@ -184,6 +184,10 @@ pub struct AppSettingsSnapshot {
     pub ollama_endpoint: String,
     pub default_model: String,
     pub analysis_mode: String,
+    /// True once the user explicitly picked an engine, so automatic
+    /// promotion to Local AI never overrides a deliberate Rules/Cloud choice.
+    #[serde(default)]
+    pub analysis_mode_explicit: bool,
     pub cloud_endpoint: String,
     pub cloud_model: String,
     pub recursive_scan: bool,
@@ -210,6 +214,7 @@ impl Default for AppSettingsSnapshot {
             ollama_endpoint: "http://127.0.0.1:11434".into(),
             default_model: "llama3.2".into(),
             analysis_mode: "rules".into(),
+            analysis_mode_explicit: false,
             cloud_endpoint: "https://api.openai.com/v1".into(),
             cloud_model: "gpt-4o-mini".into(),
             recursive_scan: false,

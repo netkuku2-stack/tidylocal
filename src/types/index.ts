@@ -200,6 +200,8 @@ export interface AppSettings {
   ollamaEndpoint: string;
   defaultModel: string;
   analysisMode: AnalysisMode;
+  /** True once the user picked an engine manually (stops auto-promotion). */
+  analysisModeExplicit: boolean;
   cloudEndpoint: string;
   cloudModel: string;
   /** Whether a key is stored in the OS keychain (the raw key never reaches the UI). */

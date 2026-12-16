@@ -89,8 +89,53 @@ pub fn safe_filename(name: &str) -> String {
     trimmed
 }
 
+/// Split a filename stem into `(base, existing_counter)`. Recognises:
+/// * `name_1`, `name_2`, … (underscore + trailing digits)
+/// * `name1` (a single trailing digit) and repeated `1`s such as the old
+///   `name111111` loop artifact, which normalise to `name` with counter 1.
+/// Legitimate multi-digit endings without an underscore (dates, camera ids)
+/// are left untouched so they are not mistaken for collision counters.
+fn split_collision_suffix(stem: &str) -> (String, u64) {
+    let bytes = stem.as_bytes();
+    let mut digit_start = bytes.len();
+    while digit_start > 0 && bytes[digit_start - 1].is_ascii_digit() {
+        digit_start -= 1;
+    }
+    if digit_start == bytes.len() || digit_start == 0 {
+        return (stem.to_string(), 0);
+    }
+    let digits = &stem[digit_start..];
+    let before = &stem[..digit_start];
+    let (base, counter) = match before.strip_suffix('_') {
+        Some(base) if !base.trim().is_empty() => {
+            // Only short, non-zero-padded suffixes (`_1` … `_999`) count as
+            // collision counters. Multi-digit ids/years (`report_2026`,
+            // `scan_0042`) keep their original stem and get a `_1` appended.
+            if digits.len() > 3 || digits.starts_with('0') {
+                return (stem.to_string(), 0);
+            }
+            let parsed = digits.parse::<u64>().ok().filter(|value| *value > 0);
+            match parsed {
+                Some(value) => (base.to_string(), value),
+                None => return (stem.to_string(), 0),
+            }
+        }
+        _ if (digits.len() == 1 && digits != "0") || digits.bytes().all(|byte| byte == b'1') => {
+            (before.to_string(), 1)
+        }
+        _ => return (stem.to_string(), 0),
+    };
+    if base.trim().is_empty() {
+        return (stem.to_string(), 0);
+    }
+    (base, counter)
+}
+
 /// Return a name that does not collide, appending `_1`, `_2` … before the
-/// extension. `exists` is a predicate so the logic is testable without I/O.
+/// extension. If the stem already carries a collision suffix (`name_1`,
+/// `name1`, or legacy `name111111`), the counter increments cleanly
+/// (`name_2`, `name_3`, …) instead of concatenating more `1`s.
+/// `exists` is a predicate so the logic is testable without I/O.
 pub fn collision_safe_name<F>(filename: &str, exists: F) -> String
 where
     F: Fn(&str) -> bool,
@@ -106,11 +151,14 @@ where
         .filter(|value| !value.is_empty())
         .unwrap_or("file");
     let extension = path.extension().and_then(|value| value.to_str());
+    let (base, current) = split_collision_suffix(stem);
+    let start = current.saturating_add(1).max(1);
 
-    for index in 1..1000 {
+    for offset in 0..1000u64 {
+        let index = start.saturating_add(offset);
         let candidate = match extension {
-            Some(extension) => format!("{stem}_{index}.{extension}"),
-            None => format!("{stem}_{index}"),
+            Some(extension) => format!("{base}_{index}.{extension}"),
+            None => format!("{base}_{index}"),
         };
         if !exists(&candidate) {
             return candidate;
@@ -124,8 +172,8 @@ where
         .unwrap_or(0);
     let suffix = format!("{}_{}", std::process::id(), nanos);
     match extension {
-        Some(extension) => format!("{stem}_{suffix}.{extension}"),
-        None => format!("{stem}_{suffix}"),
+        Some(extension) => format!("{base}_{suffix}.{extension}"),
+        None => format!("{base}_{suffix}"),
     }
 }
 
@@ -553,6 +601,48 @@ mod tests {
     fn collision_without_extension_uses_plain_suffix() {
         let result = collision_safe_name("Makefile", |name| name == "Makefile");
         assert_eq!(result, "Makefile_1");
+    }
+
+    #[test]
+    fn collision_suffixes_increment_cleanly_and_never_concatenate_ones() {
+        // Repeated collisions walk _1 → _2 → _3 cleanly.
+        let mut taken: HashSet<String> = ["name.png".into()].into_iter().collect();
+        let mut next = "name.png".to_string();
+        for expected in ["name_1.png", "name_2.png", "name_3.png"] {
+            next = collision_safe_name(&next, |candidate| taken.contains(candidate));
+            assert_eq!(next, expected);
+            assert!(!next.contains("111"));
+            taken.insert(next.clone());
+        }
+
+        // A stem that already ends with _1 increments to _2, then _3.
+        let taken: HashSet<String> = ["name_1.png".into(), "name_2.png".into()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            collision_safe_name("name_1.png", |candidate| taken.contains(candidate)),
+            "name_3.png"
+        );
+
+        // A stem ending in a bare 1 (or a legacy run of 1s) increments cleanly.
+        assert_eq!(
+            collision_safe_name("name1.png", |candidate| {
+                candidate == "name1.png" || candidate == "name_1.png"
+            }),
+            "name_2.png"
+        );
+        let legacy: HashSet<String> = ["file1111111.png".into()].into_iter().collect();
+        assert_eq!(
+            collision_safe_name("file1111111.png", |candidate| legacy.contains(candidate)),
+            "file_2.png"
+        );
+
+        // Real multi-digit endings are preserved, only a suffix is appended.
+        let dated: HashSet<String> = ["report_2026.pdf".into()].into_iter().collect();
+        assert_eq!(
+            collision_safe_name("report_2026.pdf", |candidate| dated.contains(candidate)),
+            "report_2026_1.pdf"
+        );
     }
 
     #[test]

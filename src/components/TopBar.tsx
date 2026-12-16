@@ -2,13 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
+  Cloud,
+  Cpu,
   Search,
   ShieldCheck,
   Wifi,
   WifiOff,
+  Zap,
 } from "lucide-react";
 import { useApp } from "@/store/AppStore";
-import type { PageId } from "@/types";
+import type { AnalysisMode, PageId } from "@/types";
+
+const ANALYSIS_MODES: {
+  id: AnalysisMode;
+  label: string;
+  icon: typeof Zap;
+}[] = [
+  { id: "rules", label: "Rules", icon: Zap },
+  { id: "ollama", label: "Local AI", icon: Cpu },
+  { id: "cloud", label: "Cloud", icon: Cloud },
+];
 
 const PAGE_META: Record<PageId, { title: string; subtitle: string }> = {
   organize: { title: "Organize", subtitle: "Scan, preview and tidy a folder" },
@@ -18,7 +31,15 @@ const PAGE_META: Record<PageId, { title: string; subtitle: string }> = {
 };
 
 export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
-  const { activePage, ollama, setActiveModel, refreshOllama, isNative } = useApp();
+  const {
+    activePage,
+    ollama,
+    setActiveModel,
+    refreshOllama,
+    isNative,
+    settings,
+    updateSettings,
+  } = useApp();
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -62,6 +83,49 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
             ⌘K
           </kbd>
         </button>
+
+        <div
+          role="group"
+          aria-label="Analysis engine"
+          className="flex items-center rounded-lg border border-line bg-surface-2 p-0.5"
+        >
+          {ANALYSIS_MODES.map((mode) => {
+            const Icon = mode.icon;
+            const active = settings.analysisMode === mode.id;
+            const title =
+              mode.id === "rules"
+                ? "Rules engine — instant, no AI"
+                : mode.id === "ollama"
+                  ? ollama.connected
+                    ? `Local AI via Ollama (${ollama.activeModel})`
+                    : "Local AI — Ollama is offline"
+                  : "Cloud API — opt-in, uses your endpoint and key";
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => updateSettings({ analysisMode: mode.id })}
+                aria-pressed={active}
+                title={title}
+                className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                  active
+                    ? "bg-brand-dim text-brand-2"
+                    : "text-ink-3 hover:bg-surface-3 hover:text-ink-2"
+                }`}
+              >
+                <Icon size={12} />
+                <span>{mode.label}</span>
+                {mode.id === "ollama" && (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      ollama.connected ? "bg-good" : "bg-bad"
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
 
         <button
           type="button"

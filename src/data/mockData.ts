@@ -214,6 +214,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ollamaEndpoint: "http://127.0.0.1:11434",
   defaultModel: "llama3.2",
   analysisMode: "rules",
+  analysisModeExplicit: false,
   cloudEndpoint: "https://api.openai.com/v1",
   cloudModel: "gpt-4o-mini",
   hasCloudApiKey: false,

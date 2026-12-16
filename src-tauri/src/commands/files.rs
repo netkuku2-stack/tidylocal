@@ -252,6 +252,9 @@ pub fn apply_changes_with(
             destination = directory.join(name);
         }
         planned_destinations.insert(destination.clone());
+        // Tell the watcher to ignore the destination it is about to create,
+        // so its own output never feeds back into Watch Mode.
+        crate::commands::watch::record_recent_moves(std::iter::once(destination.clone()));
 
         let filename = destination
             .file_name()
@@ -492,6 +495,9 @@ fn restore_one(
         }
     }
 
+    // Restoring a file back into a watched folder must not make Watch Mode
+    // pick it up again as a newly arrived download.
+    crate::commands::watch::record_recent_moves(std::iter::once(destination.clone()));
     match move_file(&source, &destination) {
         Ok(()) => {
             let _ = db::update_move_status(

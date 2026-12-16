@@ -178,7 +178,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         try {
           const loaded = await loadSettings();
           if (active && loaded) {
-            setSettings({ ...DEFAULT_SETTINGS, ...loaded });
+            const merged = { ...DEFAULT_SETTINGS, ...loaded };
+            setSettings(merged);
+            setOllama((previous) => ({
+              ...previous,
+              activeModel: merged.defaultModel,
+              endpoint: merged.ollamaEndpoint,
+            }));
           }
         } catch (error) {
           console.error("TidyLocal: settings hydration failed", error);
@@ -256,8 +262,49 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void refreshOllama();
   }, [refreshHistory, refreshOllama]);
 
+  // New users with a working Ollama install should not be left wondering why
+  // the app is still classifying by extension in Rules mode. Promote to Local
+  // AI once, unless the user has explicitly chosen an engine already.
+  const autoPromotedRef = useRef(false);
+  useEffect(() => {
+    if (!settingsReady || !isNative || !ollama.connected) return;
+    if (ollama.availableModels.length === 0) return;
+    if (settings.analysisModeExplicit || settings.analysisMode !== "rules") return;
+    if (autoPromotedRef.current) return;
+    autoPromotedRef.current = true;
+    const model = ollama.availableModels.includes(settings.defaultModel)
+      ? settings.defaultModel
+      : ollama.availableModels[0];
+    setOllama((previous) => ({ ...previous, activeModel: model }));
+    setSettings((previous) => ({
+      ...previous,
+      analysisMode: "ollama",
+      analysisModeExplicit: true,
+      defaultModel: model,
+    }));
+    notify(
+      `Ollama detected — switched to Local AI (${model}). Change tiers any time from the top bar.`,
+      "info",
+    );
+  }, [
+    settingsReady,
+    isNative,
+    ollama.connected,
+    ollama.availableModels,
+    settings.analysisMode,
+    settings.analysisModeExplicit,
+    settings.defaultModel,
+    notify,
+  ]);
+
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((previous) => ({ ...previous, ...patch }));
+    setSettings((previous) => ({
+      ...previous,
+      ...patch,
+      // Any manual engine change is a deliberate choice; remember it so the
+      // auto-promotion above never overrides it on a future launch.
+      ...("analysisMode" in patch ? { analysisModeExplicit: true } : {}),
+    }));
   }, []);
 
   const addRule = useCallback(
