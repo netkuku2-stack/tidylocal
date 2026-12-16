@@ -133,19 +133,22 @@ pub fn index_category_for_extension(extension: &str) -> &'static str {
 
 fn normalize_whitespace(input: &str, limit: usize) -> String {
     let mut output = String::new();
+    let mut count = 0usize;
     let mut previous_was_space = false;
     for character in input.chars() {
+        if count >= limit {
+            break;
+        }
         if character.is_whitespace() {
             if !previous_was_space && !output.is_empty() {
                 output.push(' ');
+                count += 1;
             }
             previous_was_space = true;
         } else {
             output.push(character);
+            count += 1;
             previous_was_space = false;
-        }
-        if output.chars().count() >= limit {
-            break;
         }
     }
     output.trim().to_string()
@@ -184,6 +187,7 @@ fn extract_pdf(path: &Path, limit: usize) -> Option<String> {
 fn strip_xml(xml: &str, limit: usize) -> String {
     let characters: Vec<char> = xml.chars().collect();
     let mut output = String::new();
+    let mut count = 0usize;
     let mut index = 0;
 
     while index < characters.len() {
@@ -193,8 +197,10 @@ fn strip_xml(xml: &str, limit: usize) -> String {
                 || remaining.starts_with(&['<', 'w', ':', 'p', ' ', '/', '>'])
             {
                 output.push('\n');
+                count += 1;
             } else if remaining.starts_with(&['<', 'w', ':', 't', 'b', '/', '>']) {
                 output.push(' ');
+                count += 1;
             }
             while index < characters.len() && characters[index] != '>' {
                 index += 1;
@@ -216,17 +222,20 @@ fn strip_xml(xml: &str, limit: usize) -> String {
                 };
                 if let Some(character) = decoded {
                     output.push(character);
+                    count += 1;
                 }
                 index += position + 1;
             } else {
                 output.push('&');
+                count += 1;
                 index += 1;
             }
         } else {
             output.push(characters[index]);
+            count += 1;
             index += 1;
         }
-        if output.chars().count() >= limit {
+        if count >= limit {
             break;
         }
     }

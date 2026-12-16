@@ -145,10 +145,22 @@ function errorMessage(error: unknown): string {
 }
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
+  const isNative = nativeAvailable();
   const [activePage, setActivePage] = useState<PageId>("organize");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsReady, setSettingsReady] = useState(false);
-  const [ollama, setOllama] = useState<OllamaStatus>(MOCK_OLLAMA);
+  // Native builds must not assume Ollama is reachable (or has models) before
+  // the first real status check resolves. Browser preview keeps mock data.
+  const [ollama, setOllama] = useState<OllamaStatus>(() =>
+    isNative
+      ? {
+          connected: false,
+          activeModel: DEFAULT_SETTINGS.defaultModel,
+          availableModels: [],
+          endpoint: DEFAULT_SETTINGS.ollamaEndpoint,
+        }
+      : MOCK_OLLAMA,
+  );
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [files, setFiles] = useState<FileAnalysisItem[]>([]);
@@ -163,7 +175,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   });
   const [watchEvents, setWatchEvents] = useState<WatchEvent[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
-  const isNative = nativeAvailable();
 
   const notify = useCallback((message: string, tone: Toast["tone"] = "success") => {
     setToast({ id: Date.now(), message, tone });
@@ -246,9 +257,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setOllama((previous) => ({
         ...previous,
         connected: snapshot.connected,
-        availableModels: snapshot.models.length > 0
-          ? snapshot.models
-          : previous.availableModels,
+        // Always mirror what Ollama actually reports: never keep stale or
+        // mock model names alive when the server has none installed.
+        availableModels: snapshot.connected ? snapshot.models : [],
+        activeModel: snapshot.models.includes(previous.activeModel)
+          ? previous.activeModel
+          : (snapshot.models[0] ?? previous.activeModel),
         latencyMs: snapshot.latencyMs ?? undefined,
         error: snapshot.error ?? undefined,
         endpoint: settings.ollamaEndpoint,
@@ -257,6 +271,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setOllama((previous) => ({
         ...previous,
         connected: false,
+        availableModels: [],
         error: errorMessage(error),
       }));
     }

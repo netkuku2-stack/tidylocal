@@ -123,8 +123,12 @@ pub fn open_indexed_file(app: AppHandle, path: String) -> Result<(), String> {
         return Err("Refusing to open a path that is not in the local search index".to_string());
     }
     let target = Path::new(trimmed);
-    if !target.is_file() {
-        return Err(format!("File no longer exists: {trimmed}"));
+    // Reject symlinks and non-regular files: the OS opener must never follow a
+    // link that replaced an indexed file after indexing.
+    if !indexer::is_regular_file(target) {
+        return Err(format!(
+            "File no longer exists or is not a regular file: {trimmed}"
+        ));
     }
     app.opener()
         .open_path(trimmed.to_string(), None::<&str>)

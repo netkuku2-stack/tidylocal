@@ -16,17 +16,24 @@ use crate::{
     rules, secrets, util,
 };
 
-fn validate_http_endpoint(endpoint: &str, allow_remote_http: bool) -> Result<(), String> {
+pub(crate) fn validate_http_endpoint(endpoint: &str, allow_remote_http: bool) -> Result<(), String> {
     let trimmed = endpoint.trim();
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         if !allow_remote_http && trimmed.starts_with("http://") {
-            let host = trimmed
+            let authority = trimmed
                 .trim_start_matches("http://")
                 .split('/')
                 .next()
                 .unwrap_or("");
-            let host_name = host.split(':').next().unwrap_or("");
-            if !matches!(host_name, "127.0.0.1" | "localhost" | "[::1]") {
+            let host = if let Some(rest) = authority.strip_prefix('[') {
+                rest.split(']').next().unwrap_or("").to_string()
+            } else {
+                authority.split(':').next().unwrap_or("").to_string()
+            };
+            let is_loopback = host.eq_ignore_ascii_case("localhost")
+                || host == "127.0.0.1"
+                || host == "::1";
+            if !is_loopback {
                 return Err("Endpoint must use https:// (http:// is only allowed for localhost)".to_string());
             }
         }
