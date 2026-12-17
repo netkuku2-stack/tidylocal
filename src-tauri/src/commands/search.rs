@@ -111,7 +111,7 @@ pub async fn index_folder(
             non_empty(ollama_endpoint).unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
         (endpoint, model)
     });
-    indexer::index_directory(&db_path, &root_path, recursive.unwrap_or(true), embed).await
+    Ok(indexer::index_directory(&db_path, &root_path, recursive.unwrap_or(true), embed).await?)
 }
 
 /// Opens an indexed file with the OS default application. The path must be an

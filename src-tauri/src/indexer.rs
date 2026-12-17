@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::{
+    error::TidyError,
     extract::{extract_text_with_limit, index_category_for_extension},
     models::{IndexReport, SearchResponse, SearchResultItem},
 };
@@ -106,18 +107,27 @@ struct KeywordHit {
 
 type IndexedRow = (String, String, String, String, i64, String, String, String);
 
-pub fn ensure_schema(connection: &Connection) -> Result<(), String> {
-    connection
-        .execute_batch(INDEX_SCHEMA)
-        .map_err(|error| format!("Could not initialise search index: {error}"))
+pub fn ensure_schema(connection: &Connection) -> Result<(), TidyError> {
+    connection.execute_batch(INDEX_SCHEMA).map_err(|error| {
+        TidyError::other(
+            "index",
+            format!("Could not initialise search index: {error}"),
+        )
+    })
 }
 
-pub fn open_at(path: &Path) -> Result<Connection, String> {
-    let connection =
-        Connection::open(path).map_err(|error| format!("Could not open search index: {error}"))?;
+pub fn open_at(path: &Path) -> Result<Connection, TidyError> {
+    let connection = Connection::open(path).map_err(|error| {
+        TidyError::other("index", format!("Could not open search index: {error}"))
+    })?;
     connection
         .busy_timeout(Duration::from_millis(5000))
-        .map_err(|error| format!("Could not configure search index: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not configure search index: {error}"),
+            )
+        })?;
     connection
         .execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -125,7 +135,12 @@ pub fn open_at(path: &Path) -> Result<Connection, String> {
              PRAGMA foreign_keys=ON;
              PRAGMA busy_timeout=5000;",
         )
-        .map_err(|error| format!("Could not configure search index: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not configure search index: {error}"),
+            )
+        })?;
     ensure_schema(&connection)?;
     Ok(connection)
 }
@@ -225,7 +240,7 @@ fn root_like_pattern(root: &Path) -> String {
     format!("{}%", escape_like(&format!("{raw}{separator}")))
 }
 
-fn count_indexed_under(connection: &Connection, root: &Path) -> Result<usize, String> {
+fn count_indexed_under(connection: &Connection, root: &Path) -> Result<usize, TidyError> {
     let pattern = root_like_pattern(root);
     let count: i64 = connection
         .query_row(
@@ -233,26 +248,34 @@ fn count_indexed_under(connection: &Connection, root: &Path) -> Result<usize, St
             params![pattern],
             |row| row.get(0),
         )
-        .map_err(|error| format!("Could not count indexed files: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not count indexed files: {error}"))
+        })?;
     Ok(count.max(0) as usize)
 }
 
 /// Drops rows under `root` whose files vanished since the last run so deleted
 /// files never linger in search results.
-fn prune_missing(connection: &Connection, root: &Path) -> Result<usize, String> {
+fn prune_missing(connection: &Connection, root: &Path) -> Result<usize, TidyError> {
     let pattern = root_like_pattern(root);
     let rows: Vec<(i64, String)> = {
         let mut statement = connection
             .prepare("SELECT id, path FROM indexed_files WHERE path LIKE ?1 ESCAPE '\\'")
-            .map_err(|error| format!("Could not inspect indexed files: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not inspect indexed files: {error}"))
+            })?;
         let mapped = statement
             .query_map(params![pattern], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
-            .map_err(|error| format!("Could not inspect indexed files: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not inspect indexed files: {error}"))
+            })?;
         let mut rows = Vec::new();
         for row in mapped {
-            rows.push(row.map_err(|error| format!("Could not read indexed file: {error}"))?);
+            rows.push(row.map_err(|error| {
+                TidyError::other("index", format!("Could not read indexed file: {error}"))
+            })?);
         }
         rows
     };
@@ -264,10 +287,14 @@ fn prune_missing(connection: &Connection, root: &Path) -> Result<usize, String> 
         }
         connection
             .execute("DELETE FROM indexed_files WHERE id = ?1", params![id])
-            .map_err(|error| format!("Could not prune indexed row: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not prune indexed row: {error}"))
+            })?;
         connection
             .execute("DELETE FROM files_fts WHERE rowid = ?1", params![id])
-            .map_err(|error| format!("Could not prune search row: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not prune search row: {error}"))
+            })?;
         removed += 1;
     }
     Ok(removed)
@@ -308,14 +335,17 @@ struct IndexingGuard {
 }
 
 impl IndexingGuard {
-    fn acquire(db_path: &Path) -> Result<Self, String> {
+    fn acquire(db_path: &Path) -> Result<Self, TidyError> {
         let key = fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf());
         let active = ACTIVE_INDEXES.get_or_init(|| Mutex::new(HashSet::new()));
         let mut active = active
             .lock()
-            .map_err(|_| "Index lock is poisoned".to_string())?;
+            .map_err(|_| TidyError::other("index", "Index lock is poisoned"))?;
         if !active.insert(key.clone()) {
-            return Err("An indexing run is already in progress for this database".to_string());
+            return Err(TidyError::other(
+                "index",
+                "An indexing run is already in progress for this database",
+            ));
         }
         Ok(Self { key })
     }
@@ -368,7 +398,7 @@ fn index_directory_sync(
     db_path: &Path,
     root: &Path,
     recursive: bool,
-) -> Result<(IndexReport, Vec<PendingEmbedding>), String> {
+) -> Result<(IndexReport, Vec<PendingEmbedding>), TidyError> {
     let _guard = IndexingGuard::acquire(db_path)?;
     index_directory_sync_inner(db_path, root, recursive)
 }
@@ -377,10 +407,13 @@ fn index_directory_sync_inner(
     db_path: &Path,
     root: &Path,
     recursive: bool,
-) -> Result<(IndexReport, Vec<PendingEmbedding>), String> {
+) -> Result<(IndexReport, Vec<PendingEmbedding>), TidyError> {
     let normalized_root = normalize_index_root(root);
     if !normalized_root.is_dir() {
-        return Err(format!("Not a directory: {}", root.display()));
+        return Err(TidyError::other(
+            "index",
+            format!("Not a directory: {}", root.display()),
+        ));
     }
     let root = normalized_root.as_path();
     let root_display = root.to_string_lossy().into_owned();
@@ -426,7 +459,9 @@ fn index_directory_sync_inner(
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
-            .map_err(|error| format!("Could not inspect index entry: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not inspect index entry: {error}"))
+            })?;
 
         if let Some((id, stored_modified, stored_size, stored_fingerprint)) = existing {
             // Fast path: unchanged mtime + size skip hashing entirely, so
@@ -488,9 +523,12 @@ fn index_directory_sync_inner(
     let indexed = new_files.len();
     let updated = changed_files.len();
     let mut pending: Vec<PendingEmbedding> = Vec::with_capacity(indexed + updated);
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("Could not start index transaction: {error}"))?;
+    let transaction = connection.transaction().map_err(|error| {
+        TidyError::other(
+            "index",
+            format!("Could not start index transaction: {error}"),
+        )
+    })?;
 
     for refresh in refreshed_files {
         transaction
@@ -505,7 +543,7 @@ fn index_directory_sync_inner(
                     refresh.id
                 ],
             )
-            .map_err(|error| format!("Could not refresh index metadata: {error}"))?;
+            .map_err(|error| TidyError::other("index", format!("Could not refresh index metadata: {error}")))?;
     }
 
     for file in changed_files {
@@ -529,17 +567,23 @@ fn index_directory_sync_inner(
                     file.id
                 ],
             )
-            .map_err(|error| format!("Could not update indexed file: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not update indexed file: {error}"))
+            })?;
         transaction
             .execute("DELETE FROM files_fts WHERE rowid = ?1", params![file.id])
-            .map_err(|error| format!("Could not refresh search row: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not refresh search row: {error}"))
+            })?;
         transaction
             .execute(
                 "INSERT INTO files_fts (rowid, name, path, category, extracted_text)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![file.id, file.name, file.path, file.category, file.text],
             )
-            .map_err(|error| format!("Could not index file text: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not index file text: {error}"))
+            })?;
         pending.push(PendingEmbedding {
             id: file.id,
             text: embedding_input(&file.name, &file.text),
@@ -565,7 +609,7 @@ fn index_directory_sync_inner(
                     indexed_at
                 ],
             )
-            .map_err(|error| format!("Could not insert indexed file: {error}"))?;
+            .map_err(|error| TidyError::other("index", format!("Could not insert indexed file: {error}")))?;
         let id = transaction.last_insert_rowid();
         transaction
             .execute(
@@ -573,7 +617,9 @@ fn index_directory_sync_inner(
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, file.name, file.path, file.category, file.text],
             )
-            .map_err(|error| format!("Could not index file text: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not index file text: {error}"))
+            })?;
         pending.push(PendingEmbedding {
             id,
             text: embedding_input(&file.name, &file.text),
@@ -581,14 +627,16 @@ fn index_directory_sync_inner(
     }
 
     let removed = prune_missing(&transaction, root)?;
-    transaction
-        .commit()
-        .map_err(|error| format!("Could not commit search index: {error}"))?;
+    transaction.commit().map_err(|error| {
+        TidyError::other("index", format!("Could not commit search index: {error}"))
+    })?;
 
     let total_files = count_indexed_under(&connection, root)?;
     let total_indexed: i64 = connection
         .query_row("SELECT COUNT(*) FROM indexed_files", [], |row| row.get(0))
-        .map_err(|error| format!("Could not count indexed files: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not count indexed files: {error}"))
+        })?;
 
     Ok((
         IndexReport {
@@ -619,17 +667,23 @@ struct EmbedResponse {
 
 /// Requests an embedding from local Ollama. Tries `/api/embeddings` first and
 /// falls back to the newer `/api/embed` route. Only http(s) endpoints are used.
-pub async fn embed_text(endpoint: &str, model: &str, input: &str) -> Result<Vec<f32>, String> {
+pub async fn embed_text(endpoint: &str, model: &str, input: &str) -> Result<Vec<f32>, TidyError> {
     let base = endpoint.trim().trim_end_matches('/');
     // Same rule as cloud endpoints: https anywhere, plain http only for
     // loopback. Indexed document text must never be shipped in cleartext to
     // a remote host.
-    crate::commands::analyze::validate_http_endpoint(base, false)
-        .map_err(|error| format!("Ollama embedding endpoint rejected: {error}"))?;
+    crate::commands::analyze::validate_http_endpoint(base, false).map_err(|error| {
+        TidyError::other(
+            "index",
+            format!("Ollama embedding endpoint rejected: {error}"),
+        )
+    })?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|error| format!("Could not build HTTP client: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not build HTTP client: {error}"))
+        })?;
 
     if let Ok(response) = client
         .post(format!("{base}/api/embeddings"))
@@ -651,17 +705,21 @@ pub async fn embed_text(endpoint: &str, model: &str, input: &str) -> Result<Vec<
         .json(&serde_json::json!({ "model": model, "input": input }))
         .send()
         .await
-        .map_err(|error| format!("Ollama embeddings request failed: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Ollama embeddings request failed: {error}"),
+            )
+        })?;
     if !response.status().is_success() {
-        return Err(format!(
-            "Ollama embeddings returned HTTP {}",
-            response.status()
+        return Err(TidyError::other(
+            "index",
+            format!("Ollama embeddings returned HTTP {}", response.status()),
         ));
     }
-    let body = response
-        .json::<EmbedResponse>()
-        .await
-        .map_err(|error| format!("Unexpected embeddings response: {error}"))?;
+    let body = response.json::<EmbedResponse>().await.map_err(|error| {
+        TidyError::other("index", format!("Unexpected embeddings response: {error}"))
+    })?;
     body.embeddings
         .and_then(|mut lists| {
             if lists.is_empty() {
@@ -671,17 +729,19 @@ pub async fn embed_text(endpoint: &str, model: &str, input: &str) -> Result<Vec<
             }
         })
         .filter(|vector| !vector.is_empty())
-        .ok_or_else(|| "Ollama returned no embedding vector".to_string())
+        .ok_or_else(|| TidyError::other("index", "Ollama returned no embedding vector"))
 }
 
-fn store_embedding(db_path: &Path, id: i64, blob: &[u8], model: &str) -> Result<(), String> {
+fn store_embedding(db_path: &Path, id: i64, blob: &[u8], model: &str) -> Result<(), TidyError> {
     let connection = open_at(db_path)?;
     connection
         .execute(
             "UPDATE indexed_files SET embedding_blob = ?1, embedding_model = ?2 WHERE id = ?3",
             params![blob, model, id],
         )
-        .map_err(|error| format!("Could not store embedding: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not store embedding: {error}"))
+        })?;
     Ok(())
 }
 
@@ -694,7 +754,7 @@ pub async fn index_directory(
     root: &Path,
     recursive: bool,
     embed: Option<(String, String)>,
-) -> Result<IndexReport, String> {
+) -> Result<IndexReport, TidyError> {
     let started = Instant::now();
     let _guard = IndexingGuard::acquire(db_path)?;
     let normalized_root = normalize_index_root(root);
@@ -705,7 +765,7 @@ pub async fn index_directory(
         index_directory_sync_inner(&db_owned, &root_for_sync, recursive)
     })
     .await
-    .map_err(|error| format!("Indexing task failed: {error}"))??;
+    .map_err(|error| TidyError::other("index", format!("Indexing task failed: {error}")))??;
 
     if let Some((endpoint, model)) = embed {
         let mut items = pending;
@@ -731,13 +791,13 @@ pub async fn index_directory(
                     match store_embedding(db_path, item.id, &blob, &model) {
                         Ok(()) => embedded += 1,
                         Err(store_error) => {
-                            error = Some(store_error);
+                            error = Some(store_error.to_string());
                             break;
                         }
                     }
                 }
                 Err(embed_error) => {
-                    error = Some(embed_error);
+                    error = Some(embed_error.to_string());
                     break;
                 }
             }
@@ -757,7 +817,7 @@ fn load_missing_embeddings(
     db_path: &Path,
     root: &Path,
     model: &str,
-) -> Result<Vec<PendingEmbedding>, String> {
+) -> Result<Vec<PendingEmbedding>, TidyError> {
     let connection = open_at(db_path)?;
     let pattern = root_like_pattern(root);
     let mut statement = connection
@@ -768,7 +828,12 @@ fn load_missing_embeddings(
              ORDER BY id
              LIMIT ?3",
         )
-        .map_err(|error| format!("Could not inspect missing embeddings: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not inspect missing embeddings: {error}"),
+            )
+        })?;
     let rows = statement
         .query_map(params![pattern, model, MAX_EMBED_PER_RUN as i64], |row| {
             Ok((
@@ -777,11 +842,20 @@ fn load_missing_embeddings(
                 row.get::<_, String>(2)?,
             ))
         })
-        .map_err(|error| format!("Could not inspect missing embeddings: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not inspect missing embeddings: {error}"),
+            )
+        })?;
     let mut items = Vec::new();
     for row in rows {
-        let (id, name, text) =
-            row.map_err(|error| format!("Could not read missing embedding row: {error}"))?;
+        let (id, name, text) = row.map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not read missing embedding row: {error}"),
+            )
+        })?;
         items.push(PendingEmbedding {
             id,
             text: embedding_input(&name, &text),
@@ -890,7 +964,7 @@ fn keyword_search(
     fts_query: &str,
     filter: &str,
     limit: usize,
-) -> Result<Vec<KeywordHit>, String> {
+) -> Result<Vec<KeywordHit>, TidyError> {
     let mut statement = connection
         .prepare(
             "SELECT files_fts.rowid, files_fts.name, files_fts.path, files_fts.category,
@@ -903,7 +977,12 @@ fn keyword_search(
              ORDER BY rank ASC
              LIMIT ?3",
         )
-        .map_err(|error| format!("Could not prepare keyword search: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not prepare keyword search: {error}"),
+            )
+        })?;
 
     let rows = statement
         .query_map(params![fts_query, filter, limit as i64], |row| {
@@ -920,11 +999,15 @@ fn keyword_search(
                 snippet: row.get(9)?,
             })
         })
-        .map_err(|error| format!("Could not run keyword search: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not run keyword search: {error}"))
+        })?;
 
     let mut hits = Vec::new();
     for row in rows {
-        hits.push(row.map_err(|error| format!("Could not read keyword result: {error}"))?);
+        hits.push(row.map_err(|error| {
+            TidyError::other("index", format!("Could not read keyword result: {error}"))
+        })?);
     }
     Ok(hits)
 }
@@ -935,7 +1018,7 @@ fn semantic_search(
     filter: &str,
     limit: usize,
     embedding_model: Option<&str>,
-) -> Result<Vec<(i64, f32)>, String> {
+) -> Result<Vec<(i64, f32)>, TidyError> {
     if query_vector.is_empty() {
         return Ok(Vec::new());
     }
@@ -948,16 +1031,25 @@ fn semantic_search(
                AND (?1 = 'all' OR category = ?1)
                AND (?2 IS NULL OR embedding_model = ?2)",
         )
-        .map_err(|error| format!("Could not prepare semantic search: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not prepare semantic search: {error}"),
+            )
+        })?;
     let rows = statement
         .query_map(params![filter, embedding_model], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
-        .map_err(|error| format!("Could not run semantic search: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not run semantic search: {error}"))
+        })?;
 
     let mut scored: Vec<(i64, f32)> = Vec::new();
     for row in rows {
-        let (id, blob) = row.map_err(|error| format!("Could not read embedding: {error}"))?;
+        let (id, blob) = row.map_err(|error| {
+            TidyError::other("index", format!("Could not read embedding: {error}"))
+        })?;
         let vector = decode_embedding(&blob);
         let similarity = cosine_similarity(query_vector, &vector);
         if similarity >= MIN_SEMANTIC_SIMILARITY {
@@ -975,7 +1067,7 @@ fn semantic_search(
     Ok(scored)
 }
 
-fn load_indexed_row(connection: &Connection, id: i64) -> Result<Option<IndexedRow>, String> {
+fn load_indexed_row(connection: &Connection, id: i64) -> Result<Option<IndexedRow>, TidyError> {
     connection
         .query_row(
             "SELECT name, path, category, extension, size, modified_at, extracted_text
@@ -997,7 +1089,7 @@ fn load_indexed_row(connection: &Connection, id: i64) -> Result<Option<IndexedRo
             },
         )
         .optional()
-        .map_err(|error| format!("Could not load indexed file: {error}"))
+        .map_err(|error| TidyError::other("index", format!("Could not load indexed file: {error}")))
 }
 
 /// Runs hybrid search against an already-open SQLite database. `query_embedding`
@@ -1012,7 +1104,7 @@ pub fn search_at(
     query_embedding: Option<&[f32]>,
     embedding_model: Option<&str>,
     semantic_notice: Option<String>,
-) -> Result<SearchResponse, String> {
+) -> Result<SearchResponse, TidyError> {
     let started = Instant::now();
     let connection = open_at(db_path)?;
     let trimmed = query.trim();
@@ -1020,7 +1112,9 @@ pub fn search_at(
     let filter = normalize_filter(filter);
     let total_indexed: i64 = connection
         .query_row("SELECT COUNT(*) FROM indexed_files", [], |row| row.get(0))
-        .map_err(|error| format!("Could not count indexed files: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not count indexed files: {error}"))
+        })?;
 
     if trimmed.is_empty() {
         return Ok(SearchResponse {
@@ -1132,7 +1226,7 @@ pub fn search_at(
 
 /// Whether an exact path is present in the local index. Used before opening a
 /// file from search results so the UI can never launch arbitrary paths.
-pub fn is_indexed(db_path: &Path, path: &str) -> Result<bool, String> {
+pub fn is_indexed(db_path: &Path, path: &str) -> Result<bool, TidyError> {
     let connection = open_at(db_path)?;
     let exists: i64 = connection
         .query_row(
@@ -1140,7 +1234,12 @@ pub fn is_indexed(db_path: &Path, path: &str) -> Result<bool, String> {
             params![path],
             |row| row.get(0),
         )
-        .map_err(|error| format!("Could not check the search index: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not check the search index: {error}"),
+            )
+        })?;
     Ok(exists != 0)
 }
 
@@ -1867,7 +1966,7 @@ mod tests {
                 tauri::async_runtime::block_on(embed_text(endpoint, "nomic-embed-text", "invoice"))
                     .expect_err("unsafe endpoint must be rejected");
             assert!(
-                error.contains("rejected") || error.contains("Endpoint"),
+                error.to_string().contains("rejected") || error.to_string().contains("Endpoint"),
                 "endpoint {endpoint}: {error}"
             );
         }
@@ -1879,7 +1978,7 @@ mod tests {
         ))
         .expect_err("nothing listens on port 9");
         assert!(
-            !error.contains("rejected"),
+            !error.to_string().contains("rejected"),
             "loopback http must pass validation: {error}"
         );
     }
