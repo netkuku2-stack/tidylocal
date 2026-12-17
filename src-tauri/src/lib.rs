@@ -70,6 +70,12 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
+            // Window title carries the version from the single source of truth
+            // (CARGO_PKG_VERSION) so it can never drift from the About card.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(&format!("TidyLocal v{}", env!("CARGO_PKG_VERSION")));
+            }
+
             // Minimize to tray instead of quitting, when the user opted in.
             if let Some(window) = app.get_webview_window("main") {
                 let close_handle = handle.clone();

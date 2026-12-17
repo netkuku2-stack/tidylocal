@@ -1,7 +1,7 @@
 {
   "name": "tidylocal",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "description": "TidyLocal — a private, local-first AI file organizer for Windows",
   "author": "Ermiyas Chane <ermiyaschane@outlook.com>",
@@ -11,6 +11,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b",
+    "version:sync": "node scripts/sync-version.mjs",
+    "version:check": "node scripts/sync-version.mjs --check",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"

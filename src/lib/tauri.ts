@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { MOCK_FILES, MOCK_HISTORY } from "@/data/mockData";
+import { BUILD_VERSION } from "@/lib/version";
 import type {
   AppSettings,
   ApplyChange,
@@ -440,7 +441,7 @@ export async function getSystemInfo(): Promise<SystemInfo> {
         : /Linux/i.test(agent)
           ? "linux"
           : "browser";
-    return { os, arch: "browser", appVersion: "0.2.1" };
+    return { os, arch: "browser", appVersion: BUILD_VERSION };
   }
   return invoke<SystemInfo>("get_system_info");
 }
