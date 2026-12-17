@@ -604,7 +604,7 @@ mod tests {
 
         // First run without an embedding model: keyword index only.
         let initial =
-            tauri::async_runtime::block_on(index_directory(&db, &root, false, None)).unwrap();
+            tauri::async_runtime::block_on(index_directory(&db, &root, false, None, None)).unwrap();
         assert_eq!(initial.indexed, 2);
         assert_eq!(initial.embedded, 0);
 
@@ -614,6 +614,7 @@ mod tests {
             &root,
             false,
             Some((mock.endpoint.clone(), "nomic-embed-text".into())),
+            None,
         ))
         .unwrap();
         assert_eq!(backfill.unchanged, 2);
@@ -677,6 +678,7 @@ mod tests {
             &root,
             false,
             Some((mock.endpoint.clone(), "broken-embed".into())),
+            None,
         ))
         .unwrap();
         assert!(

@@ -3,13 +3,13 @@
 
 use std::{path::Path, path::PathBuf, time::Instant};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     error::TidyError,
     indexer,
-    models::{IndexReport, SearchResponse},
+    models::{FileProgressEvent, IndexReport, SearchResponse},
 };
 
 const DEFAULT_OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434";
@@ -118,7 +118,24 @@ pub async fn index_folder(
             non_empty(ollama_endpoint).unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
         (endpoint, model)
     });
-    Ok(indexer::index_directory(&db_path, &root_path, recursive.unwrap_or(true), embed).await?)
+    let progress_app = app.clone();
+    Ok(indexer::index_directory(
+        &db_path,
+        &root_path,
+        recursive.unwrap_or(true),
+        embed,
+        Some(Box::new(move |completed: usize, total: usize| {
+            let _ = progress_app.emit(
+                "tidylocal://index-progress",
+                FileProgressEvent {
+                    completed,
+                    total,
+                    stage: "index".to_string(),
+                },
+            );
+        })),
+    )
+    .await?)
 }
 
 /// Opens an indexed file with the OS default application. The path must be an

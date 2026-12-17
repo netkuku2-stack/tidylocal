@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering},
+    Mutex,
+};
 use std::time::{Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -80,13 +84,84 @@ pub(crate) fn index_directory_sync(
     recursive: bool,
 ) -> Result<(IndexReport, Vec<PendingEmbedding>), TidyError> {
     let _guard = IndexingGuard::acquire(db_path)?;
-    index_directory_sync_inner(db_path, root, recursive)
+    index_directory_sync_inner(db_path, root, recursive, None)
+}
+
+/// A file discovered by the parallel stat pass — everything needed for the
+/// serial classify step except the fingerprint.
+struct ScannedEntry {
+    path_string: String,
+    name: String,
+    extension: String,
+    category: &'static str,
+    modified_at: String,
+    size: i64,
+}
+
+/// A stat-pass survivor that needs fingerprinting: either brand new or
+/// metadata-changed. Files whose mtime + size still match the index never
+/// reach this struct, so re-indexing untouched trees stays cheap.
+struct FingerprintCandidate {
+    entry: ScannedEntry,
+    existing_id: Option<i64>,
+    stored_fingerprint: Option<String>,
+}
+
+enum PreparedFile {
+    Refresh(RefreshedFile),
+    Changed(ChangedFile),
+    New(NewFile),
+}
+
+/// Runs `worker` over every item on a small pool of blocking threads. Workers
+/// pull the next index from a shared cursor as they finish, so slow files
+/// never stall fast ones and no queue can grow unbounded. Results arrive in
+/// completion order — the write phase is order-independent. Bounded worker
+/// count caps concurrent disk I/O; the shared cancel flag (plus the scan
+/// cancellation flag) stops the whole pool early.
+fn run_parallel<T, R>(items: Vec<T>, worker: impl Fn(&T) -> Option<R> + Sync) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    let next = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let results: Mutex<Vec<R>> = Mutex::new(Vec::with_capacity(items.len()));
+    let worker_count = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(2)
+        .clamp(1, 8);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                if cancelled.load(AtomicOrdering::Relaxed) {
+                    return;
+                }
+                let index = next.fetch_add(1, AtomicOrdering::Relaxed);
+                if index >= items.len() {
+                    return;
+                }
+                if let Some(value) = worker(&items[index]) {
+                    let mut guard = match results.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard.push(value);
+                }
+            });
+        }
+    });
+    match results.into_inner() {
+        Ok(values) => values,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 pub(crate) fn index_directory_sync_inner(
     db_path: &Path,
     root: &Path,
     recursive: bool,
+    progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
 ) -> Result<(IndexReport, Vec<PendingEmbedding>), TidyError> {
     let normalized_root = normalize_index_root(root);
     if !normalized_root.is_dir() {
@@ -100,26 +175,29 @@ pub(crate) fn index_directory_sync_inner(
     let paths = collect_paths(root, recursive, MAX_INDEX_FILES);
     let mut connection = open_at(db_path)?;
 
-    // Phase 1 (reads + file I/O, no write transaction): decide what changed.
-    // Hashing and extraction happen outside any write transaction so the
-    // SQLite write lock is never held while reading files.
-    let mut new_files: Vec<NewFile> = Vec::new();
-    let mut changed_files: Vec<ChangedFile> = Vec::new();
-    let mut refreshed_files: Vec<RefreshedFile> = Vec::new();
-    let mut unchanged = 0usize;
+    let total = paths.len();
+    let cancelled = AtomicBool::new(false);
+    let stat_done = AtomicUsize::new(0);
 
-    for file_path in &paths {
+    // Phase 1 (parallel stat pass): metadata, names and timestamps only — no
+    // hashing, no extraction. Unchanged files are detected by mtime + size and
+    // never reach the expensive passes at all.
+    let scanned: Vec<ScannedEntry> = run_parallel(paths, |path: &PathBuf| {
+        if cancelled.load(AtomicOrdering::Relaxed) || crate::commands::scan::is_cancelled() {
+            cancelled.store(true, AtomicOrdering::Relaxed);
+            return None;
+        }
         // Never follow or index symlinks — only regular files inside the tree.
-        let metadata = match fs::symlink_metadata(file_path) {
+        let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_file() => metadata,
-            _ => continue,
+            _ => return None,
         };
-        let path_string = file_path.to_string_lossy().into_owned();
-        let name = match file_path.file_name().and_then(|value| value.to_str()) {
+        let path_string = path.to_string_lossy().into_owned();
+        let name = match path.file_name().and_then(|value| value.to_str()) {
             Some(name) if !name.is_empty() => name.to_string(),
-            _ => continue,
+            _ => return None,
         };
-        let extension = file_path
+        let extension = path
             .extension()
             .and_then(|value| value.to_str())
             .unwrap_or("")
@@ -132,10 +210,29 @@ pub(crate) fn index_directory_sync_inner(
             .unwrap_or_else(|| Utc::now().to_rfc3339());
         let size = metadata.len() as i64;
 
+        if let Some(progress) = progress {
+            let done = stat_done.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+            progress(done, total);
+        }
+        Some(ScannedEntry {
+            path_string,
+            name,
+            extension,
+            category,
+            modified_at,
+            size,
+        })
+    });
+
+    // Phase 2 (serial classify pass): one indexed-row lookup per scanned file.
+    // DB reads stay on one connection; only cheap comparisons happen here.
+    let mut candidates: Vec<FingerprintCandidate> = Vec::new();
+    let mut unchanged = 0usize;
+    for entry in scanned {
         let existing: Option<(i64, String, i64, String)> = connection
             .query_row(
                 "SELECT id, modified_at, size, sha256 FROM indexed_files WHERE path = ?1",
-                params![path_string],
+                params![entry.path_string],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
@@ -143,59 +240,103 @@ pub(crate) fn index_directory_sync_inner(
                 TidyError::other("index", format!("Could not inspect index entry: {error}"))
             })?;
 
-        if let Some((id, stored_modified, stored_size, stored_fingerprint)) = existing {
-            // Fast path: unchanged mtime + size skip hashing entirely, so
-            // re-indexing thousands of untouched files stays in milliseconds.
-            if stored_modified == modified_at && stored_size == size {
-                unchanged += 1;
-                continue;
-            }
-            let fingerprint = match file_fingerprint(file_path, &metadata) {
-                Some(fingerprint) => fingerprint,
-                None => continue,
-            };
-            if fingerprint == stored_fingerprint {
-                refreshed_files.push(RefreshedFile {
-                    id,
-                    name,
-                    category,
-                    extension,
-                    size,
-                    modified_at,
+        match existing {
+            Some((id, stored_modified, stored_size, stored_fingerprint)) => {
+                // Fast path: unchanged mtime + size skip hashing entirely, so
+                // re-indexing thousands of untouched files stays in milliseconds.
+                if stored_modified == entry.modified_at && stored_size == entry.size {
+                    unchanged += 1;
+                    continue;
+                }
+                candidates.push(FingerprintCandidate {
+                    entry,
+                    existing_id: Some(id),
+                    stored_fingerprint: Some(stored_fingerprint),
                 });
-                unchanged += 1;
-                continue;
             }
-            let text = extract_text_with_limit(file_path, &extension, INDEX_TEXT_LIMIT)
-                .unwrap_or_default();
-            changed_files.push(ChangedFile {
-                id,
-                path: path_string,
-                name,
-                category,
-                extension,
-                size,
-                modified_at,
-                fingerprint,
-                text,
-            });
-        } else {
-            let fingerprint = match file_fingerprint(file_path, &metadata) {
-                Some(fingerprint) => fingerprint,
-                None => continue,
+            None => candidates.push(FingerprintCandidate {
+                entry,
+                existing_id: None,
+                stored_fingerprint: None,
+            }),
+        }
+    }
+
+    let mut refreshed_files: Vec<RefreshedFile> = Vec::new();
+    let mut changed_files: Vec<ChangedFile> = Vec::new();
+    let mut new_files: Vec<NewFile> = Vec::new();
+
+    // Phase 3 (parallel fingerprint + extraction pass): only new and
+    // metadata-changed files are hashed and parsed. A fingerprint that still
+    // matches the stored one downgrades to a metadata refresh — no extraction.
+    let extract_done = AtomicUsize::new(unchanged);
+    let prepared: Vec<PreparedFile> =
+        run_parallel(candidates, |candidate: &FingerprintCandidate| {
+            if cancelled.load(AtomicOrdering::Relaxed) || crate::commands::scan::is_cancelled() {
+                cancelled.store(true, AtomicOrdering::Relaxed);
+                return None;
+            }
+            let path = Path::new(&candidate.entry.path_string);
+            let metadata = fs::symlink_metadata(path).ok()?;
+            let fingerprint = file_fingerprint(path, &metadata)?;
+            let entry = &candidate.entry;
+
+            let result = if let Some(id) = candidate.existing_id {
+                if candidate
+                    .stored_fingerprint
+                    .as_deref()
+                    .is_some_and(|stored| stored == fingerprint)
+                {
+                    PreparedFile::Refresh(RefreshedFile {
+                        id,
+                        name: entry.name.clone(),
+                        category: entry.category,
+                        extension: entry.extension.clone(),
+                        size: entry.size,
+                        modified_at: entry.modified_at.clone(),
+                    })
+                } else {
+                    let text = extract_text_with_limit(path, &entry.extension, INDEX_TEXT_LIMIT)
+                        .unwrap_or_default();
+                    PreparedFile::Changed(ChangedFile {
+                        id,
+                        path: entry.path_string.clone(),
+                        name: entry.name.clone(),
+                        category: entry.category,
+                        extension: entry.extension.clone(),
+                        size: entry.size,
+                        modified_at: entry.modified_at.clone(),
+                        fingerprint,
+                        text,
+                    })
+                }
+            } else {
+                let text = extract_text_with_limit(path, &entry.extension, INDEX_TEXT_LIMIT)
+                    .unwrap_or_default();
+                PreparedFile::New(NewFile {
+                    path: entry.path_string.clone(),
+                    name: entry.name.clone(),
+                    category: entry.category,
+                    extension: entry.extension.clone(),
+                    size: entry.size,
+                    modified_at: entry.modified_at.clone(),
+                    fingerprint,
+                    text,
+                })
             };
-            let text = extract_text_with_limit(file_path, &extension, INDEX_TEXT_LIMIT)
-                .unwrap_or_default();
-            new_files.push(NewFile {
-                path: path_string,
-                name,
-                category,
-                extension,
-                size,
-                modified_at,
-                fingerprint,
-                text,
-            });
+
+            if let Some(progress) = progress {
+                let done = extract_done.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+                progress(done, total);
+            }
+            Some(result)
+        });
+
+    for file in prepared {
+        match file {
+            PreparedFile::Refresh(file) => refreshed_files.push(file),
+            PreparedFile::Changed(file) => changed_files.push(file),
+            PreparedFile::New(file) => new_files.push(file),
         }
     }
 
@@ -339,11 +480,14 @@ pub(crate) fn index_directory_sync_inner(
 /// and backfills indexed files that do not yet have an embedding for `model`
 /// through Ollama. Embedding failures never fail the indexing run: they are
 /// reported in `embedding_error` and keyword search still works.
+///
+/// `progress` receives (completed, total) per processed file when given.
 pub(crate) async fn index_directory(
     db_path: &Path,
     root: &Path,
     recursive: bool,
     embed: Option<(String, String)>,
+    progress: Option<Box<dyn Fn(usize, usize) + Send + Sync>>,
 ) -> Result<IndexReport, TidyError> {
     let started = Instant::now();
     let _guard = IndexingGuard::acquire(db_path)?;
@@ -352,7 +496,7 @@ pub(crate) async fn index_directory(
     let root_for_sync = normalized_root.clone();
     // Hashing and extraction are blocking I/O: keep them off the async runtime.
     let (mut report, pending) = tauri::async_runtime::spawn_blocking(move || {
-        index_directory_sync_inner(&db_owned, &root_for_sync, recursive)
+        index_directory_sync_inner(&db_owned, &root_for_sync, recursive, progress.as_deref())
     })
     .await
     .map_err(|error| TidyError::other("index", format!("Indexing task failed: {error}")))??;
