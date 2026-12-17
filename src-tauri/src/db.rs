@@ -17,6 +17,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::Manager;
 
+use crate::error::TidyError;
 use crate::models::HistoryRecord;
 
 /// Must match `identifier` in tauri.conf.json so CLI/MCP and GUI share one DB.
@@ -73,23 +74,28 @@ pub struct StoredMove {
     pub status: String,
 }
 
-pub fn database_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("Could not create app data directory: {error}"))?;
+pub fn database_path(app: &tauri::AppHandle) -> Result<PathBuf, crate::error::TidyError> {
+    let directory = app.path().app_data_dir().map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not resolve app data directory: {error}"),
+        )
+    })?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not create app data directory: {error}"),
+        )
+    })?;
     Ok(directory.join("tidylocal_history.db"))
 }
 
 /// Resolve the same database without a Tauri handle (used by `--mcp`).
-pub fn database_path_standalone() -> Result<PathBuf, String> {
+pub fn database_path_standalone() -> Result<PathBuf, crate::error::TidyError> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join("Library/Application Support"))
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -100,28 +106,56 @@ pub fn database_path_standalone() -> Result<PathBuf, String> {
 
     let directory = base
         .or_else(|| std::env::current_dir().ok())
-        .ok_or_else(|| "Could not resolve app data directory".to_string())?
+        .ok_or_else(|| {
+            TidyError::other(
+                "database",
+                "Could not resolve app data directory".to_string(),
+            )
+        })?
         .join(APP_IDENTIFIER);
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("Could not create app data directory: {error}"))?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not create app data directory: {error}"),
+        )
+    })?;
     Ok(directory.join("tidylocal_history.db"))
 }
 
-fn ensure_schema(connection: &Connection) -> Result<(), String> {
-    connection
-        .execute_batch(SCHEMA)
-        .map_err(|error| format!("Could not initialise history database: {error}"))?;
+fn ensure_schema(connection: &Connection) -> Result<(), crate::error::TidyError> {
+    connection.execute_batch(SCHEMA).map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not initialise history database: {error}"),
+        )
+    })?;
 
     // Migration for databases created by v0.1.0 (moves had no status column).
     let mut statement = connection
         .prepare("PRAGMA table_info(moves)")
-        .map_err(|error| format!("Could not inspect moves table: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not inspect moves table: {error}"),
+            )
+        })?;
     let columns = statement
         .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|error| format!("Could not inspect moves table: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not inspect moves table: {error}"),
+            )
+        })?;
     let mut has_status = false;
     for column in columns {
-        if column.map_err(|error| format!("Could not inspect moves table: {error}"))? == "status" {
+        if column.map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not inspect moves table: {error}"),
+            )
+        })? == "status"
+        {
             has_status = true;
         }
     }
@@ -129,7 +163,12 @@ fn ensure_schema(connection: &Connection) -> Result<(), String> {
     if !has_status {
         connection
             .execute_batch("ALTER TABLE moves ADD COLUMN status TEXT NOT NULL DEFAULT 'applied'")
-            .map_err(|error| format!("Could not migrate moves table: {error}"))?;
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not migrate moves table: {error}"),
+                )
+            })?;
     }
 
     // Search index tables (`indexed_files` + FTS5 `files_fts`) live in the
@@ -138,12 +177,21 @@ fn ensure_schema(connection: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn open_at(path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open(path)
-        .map_err(|error| format!("Could not open history database: {error}"))?;
+fn open_at(path: &Path) -> Result<Connection, crate::error::TidyError> {
+    let connection = Connection::open(path).map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not open history database: {error}"),
+        )
+    })?;
     connection
         .busy_timeout(Duration::from_millis(5000))
-        .map_err(|error| format!("Could not configure history database: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not configure history database: {error}"),
+            )
+        })?;
     connection
         .execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -151,12 +199,17 @@ fn open_at(path: &Path) -> Result<Connection, String> {
              PRAGMA foreign_keys=ON;
              PRAGMA busy_timeout=5000;",
         )
-        .map_err(|error| format!("Could not configure history database: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not configure history database: {error}"),
+            )
+        })?;
     ensure_schema(&connection)?;
     Ok(connection)
 }
 
-fn open(app: &tauri::AppHandle) -> Result<Connection, String> {
+fn open(app: &tauri::AppHandle) -> Result<Connection, crate::error::TidyError> {
     open_at(&database_path(app)?)
 }
 
@@ -169,15 +222,18 @@ pub fn record_pending_batch(
     source_folder: &str,
     model: &str,
     moves: &[RecordedMove],
-) -> Result<(), String> {
+) -> Result<(), crate::error::TidyError> {
     if moves.is_empty() {
-        return Err("No moves to record".to_string());
+        return Err(TidyError::other(
+            "database",
+            "No moves to record".to_string(),
+        ));
     }
     let mut connection = open_at(path)?;
     let now = Utc::now().to_rfc3339();
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("Could not start transaction: {error}"))?;
+    let transaction = connection.transaction().map_err(|error| {
+        TidyError::other("database", format!("Could not start transaction: {error}"))
+    })?;
 
     transaction
         .execute(
@@ -186,11 +242,11 @@ pub fn record_pending_batch(
              ON CONFLICT(id) DO UPDATE SET files_changed = excluded.files_changed, status = 'pending'",
             params![batch_id, now, source_folder, model, moves.len() as i64],
         )
-        .map_err(|error| format!("Could not record batch: {error}"))?;
+        .map_err(|error| TidyError::other("database", format!("Could not record batch: {error}")))?;
 
     for move_record in moves {
-        let folders =
-            serde_json::to_string(&move_record.created_folders).unwrap_or_else(|_| "[]".into());
+        let folders = serde_json::to_string(&move_record.created_folders)
+            .unwrap_or_else(|_| "[]".to_string());
         transaction
             .execute(
                 "INSERT INTO moves
@@ -206,12 +262,15 @@ pub fn record_pending_batch(
                     now
                 ],
             )
-            .map_err(|error| format!("Could not record file move: {error}"))?;
+            .map_err(|error| TidyError::other("database", format!("Could not record file move: {error}")))?;
     }
 
-    transaction
-        .commit()
-        .map_err(|error| format!("Could not commit pending batch: {error}"))?;
+    transaction.commit().map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not commit pending batch: {error}"),
+        )
+    })?;
     Ok(())
 }
 
@@ -223,18 +282,23 @@ pub fn update_move_status(
     original_path: &str,
     status: &str,
     created_folders: &[String],
-) -> Result<(), String> {
+) -> Result<(), crate::error::TidyError> {
     let connection = open_at(path)?;
-    let folders = serde_json::to_string(created_folders).unwrap_or_else(|_| "[]".into());
+    let folders = serde_json::to_string(created_folders).unwrap_or_else(|_| "[]".to_string());
     let changed = connection
         .execute(
             "UPDATE moves SET status = ?1, created_folders = ?2
              WHERE batch_id = ?3 AND original_path = ?4",
             params![status, folders, batch_id, original_path],
         )
-        .map_err(|error| format!("Could not update move status: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not update move status: {error}"))
+        })?;
     if changed == 0 {
-        return Err("Recorded move was not found".to_string());
+        return Err(TidyError::other(
+            "database",
+            "Recorded move was not found".to_string(),
+        ));
     }
     Ok(())
 }
@@ -245,29 +309,43 @@ pub fn finalize_batch(
     batch_id: &str,
     status: &str,
     files_changed: usize,
-) -> Result<(), String> {
+) -> Result<(), crate::error::TidyError> {
     let connection = open_at(path)?;
     connection
         .execute(
             "UPDATE batches SET status = ?1, files_changed = ?2 WHERE id = ?3",
             params![status, files_changed as i64, batch_id],
         )
-        .map_err(|error| format!("Could not finalise batch: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not finalise batch: {error}"))
+        })?;
     Ok(())
 }
 
-pub fn set_batch_status(path: &Path, batch_id: &str, status: &str) -> Result<(), String> {
+pub fn set_batch_status(
+    path: &Path,
+    batch_id: &str,
+    status: &str,
+) -> Result<(), crate::error::TidyError> {
     let connection = open_at(path)?;
     connection
         .execute(
             "UPDATE batches SET status = ?1 WHERE id = ?2",
             params![status, batch_id],
         )
-        .map_err(|error| format!("Could not update batch status: {error}"))?;
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not update batch status: {error}"),
+            )
+        })?;
     Ok(())
 }
 
-pub fn batch_info_at(path: &Path, batch_id: &str) -> Result<Option<BatchInfo>, String> {
+pub fn batch_info_at(
+    path: &Path,
+    batch_id: &str,
+) -> Result<Option<BatchInfo>, crate::error::TidyError> {
     let connection = open_at(path)?;
     connection
         .query_row(
@@ -281,18 +359,23 @@ pub fn batch_info_at(path: &Path, batch_id: &str) -> Result<Option<BatchInfo>, S
             },
         )
         .optional()
-        .map_err(|error| format!("Could not look up batch: {error}"))
+        .map_err(|error| TidyError::other("database", format!("Could not look up batch: {error}")))
 }
 
 /// Moves for a batch, newest first so undo can restore in reverse order.
-pub fn batch_moves_with_status(path: &Path, batch_id: &str) -> Result<Vec<StoredMove>, String> {
+pub fn batch_moves_with_status(
+    path: &Path,
+    batch_id: &str,
+) -> Result<Vec<StoredMove>, crate::error::TidyError> {
     let connection = open_at(path)?;
     let mut statement = connection
         .prepare(
             "SELECT original_path, new_path, created_folders, status
              FROM moves WHERE batch_id = ?1 ORDER BY id DESC",
         )
-        .map_err(|error| format!("Could not read batch moves: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not read batch moves: {error}"))
+        })?;
     let rows = statement
         .query_map(params![batch_id], |row| {
             let folders_json: String = row.get(2)?;
@@ -304,15 +387,23 @@ pub fn batch_moves_with_status(path: &Path, batch_id: &str) -> Result<Vec<Stored
                 status: row.get(3)?,
             })
         })
-        .map_err(|error| format!("Could not read batch moves: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not read batch moves: {error}"))
+        })?;
     let mut moves = Vec::new();
     for row in rows {
-        moves.push(row.map_err(|error| format!("Could not read batch move: {error}"))?);
+        moves.push(row.map_err(|error| {
+            TidyError::other("database", format!("Could not read batch move: {error}"))
+        })?);
     }
     Ok(moves)
 }
 
-pub fn count_moves_with_status(path: &Path, batch_id: &str, status: &str) -> Result<i64, String> {
+pub fn count_moves_with_status(
+    path: &Path,
+    batch_id: &str,
+    status: &str,
+) -> Result<i64, crate::error::TidyError> {
     let connection = open_at(path)?;
     connection
         .query_row(
@@ -320,10 +411,12 @@ pub fn count_moves_with_status(path: &Path, batch_id: &str, status: &str) -> Res
             params![batch_id, status],
             |row| row.get(0),
         )
-        .map_err(|error| format!("Could not count batch moves: {error}"))
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not count batch moves: {error}"))
+        })
 }
 
-pub fn count_batch_moves(path: &Path, batch_id: &str) -> Result<i64, String> {
+pub fn count_batch_moves(path: &Path, batch_id: &str) -> Result<i64, crate::error::TidyError> {
     let connection = open_at(path)?;
     connection
         .query_row(
@@ -331,25 +424,39 @@ pub fn count_batch_moves(path: &Path, batch_id: &str) -> Result<i64, String> {
             params![batch_id],
             |row| row.get(0),
         )
-        .map_err(|error| format!("Could not count batch moves: {error}"))
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not count batch moves: {error}"))
+        })
 }
 
 /// Delete every history batch and move row in one transaction. Files on disk
 /// and the local search index are never touched.
-pub fn clear_history_at(path: &Path) -> Result<crate::models::ClearHistoryResult, String> {
+pub fn clear_history_at(
+    path: &Path,
+) -> Result<crate::models::ClearHistoryResult, crate::error::TidyError> {
     let mut connection = open_at(path)?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("Could not start history clear: {error}"))?;
+    let transaction = connection.transaction().map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not start history clear: {error}"),
+        )
+    })?;
     let moves_cleared = transaction
         .execute("DELETE FROM moves", [])
-        .map_err(|error| format!("Could not clear move log: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not clear move log: {error}"))
+        })?;
     let batches_cleared = transaction
         .execute("DELETE FROM batches", [])
-        .map_err(|error| format!("Could not clear batches: {error}"))?;
-    transaction
-        .commit()
-        .map_err(|error| format!("Could not commit history clear: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not clear batches: {error}"))
+        })?;
+    transaction.commit().map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not commit history clear: {error}"),
+        )
+    })?;
     Ok(crate::models::ClearHistoryResult {
         batches_cleared,
         moves_cleared,
@@ -359,11 +466,14 @@ pub fn clear_history_at(path: &Path) -> Result<crate::models::ClearHistoryResult
 /// Inspect disk state for batches/moves left `pending` by a crash or DB error,
 /// mark each move accordingly and finalise the batch. Returns the number of
 /// pending move rows reconciled.
-pub fn reconcile_pending_batches(path: &Path) -> Result<usize, String> {
+pub fn reconcile_pending_batches(path: &Path) -> Result<usize, crate::error::TidyError> {
     let mut connection = open_at(path)?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("Could not start reconciliation: {error}"))?;
+    let transaction = connection.transaction().map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not start reconciliation: {error}"),
+        )
+    })?;
 
     let mut batch_ids: Vec<String> = Vec::new();
     {
@@ -373,12 +483,24 @@ pub fn reconcile_pending_batches(path: &Path) -> Result<usize, String> {
                  UNION
                  SELECT id FROM batches WHERE status = 'pending'",
             )
-            .map_err(|error| format!("Could not find pending batches: {error}"))?;
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not find pending batches: {error}"),
+                )
+            })?;
         let rows = statement
             .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| format!("Could not find pending batches: {error}"))?;
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not find pending batches: {error}"),
+                )
+            })?;
         for row in rows {
-            batch_ids.push(row.map_err(|error| format!("Could not read pending batch: {error}"))?);
+            batch_ids.push(row.map_err(|error| {
+                TidyError::other("database", format!("Could not read pending batch: {error}"))
+            })?);
         }
     }
 
@@ -390,15 +512,21 @@ pub fn reconcile_pending_batches(path: &Path) -> Result<usize, String> {
                     "SELECT original_path, new_path FROM moves
                      WHERE batch_id = ?1 AND status = 'pending'",
                 )
-                .map_err(|error| format!("Could not read pending moves: {error}"))?;
+                .map_err(|error| {
+                    TidyError::other("database", format!("Could not read pending moves: {error}"))
+                })?;
             let rows = statement
                 .query_map(params![&batch_id], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
-                .map_err(|error| format!("Could not read pending moves: {error}"))?;
+                .map_err(|error| {
+                    TidyError::other("database", format!("Could not read pending moves: {error}"))
+                })?;
             let mut pending = Vec::new();
             for row in rows {
-                pending.push(row.map_err(|error| format!("Could not read pending move: {error}"))?);
+                pending.push(row.map_err(|error| {
+                    TidyError::other("database", format!("Could not read pending move: {error}"))
+                })?);
             }
             pending
         };
@@ -416,7 +544,7 @@ pub fn reconcile_pending_batches(path: &Path) -> Result<usize, String> {
                     "UPDATE moves SET status = ?1 WHERE batch_id = ?2 AND original_path = ?3 AND status = 'pending'",
                     params![status, &batch_id, &original_path],
                 )
-                .map_err(|error| format!("Could not reconcile move: {error}"))?;
+                .map_err(|error| TidyError::other("database", format!("Could not reconcile move: {error}")))?;
             reconciled += 1;
         }
 
@@ -426,14 +554,24 @@ pub fn reconcile_pending_batches(path: &Path) -> Result<usize, String> {
                 params![&batch_id],
                 |row| row.get(0),
             )
-            .map_err(|error| format!("Could not count reconciled moves: {error}"))?;
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not count reconciled moves: {error}"),
+                )
+            })?;
         let total: i64 = transaction
             .query_row(
                 "SELECT COUNT(*) FROM moves WHERE batch_id = ?1 AND status != 'pending'",
                 params![&batch_id],
                 |row| row.get(0),
             )
-            .map_err(|error| format!("Could not count reconciled moves: {error}"))?;
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not count reconciled moves: {error}"),
+                )
+            })?;
         let batch_status = if applied > 0 {
             if applied == total {
                 "applied"
@@ -448,12 +586,20 @@ pub fn reconcile_pending_batches(path: &Path) -> Result<usize, String> {
                 "UPDATE batches SET status = ?1, files_changed = ?2 WHERE id = ?3",
                 params![batch_status, applied, &batch_id],
             )
-            .map_err(|error| format!("Could not finalise reconciled batch: {error}"))?;
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not finalise reconciled batch: {error}"),
+                )
+            })?;
     }
 
-    transaction
-        .commit()
-        .map_err(|error| format!("Could not commit reconciliation: {error}"))?;
+    transaction.commit().map_err(|error| {
+        TidyError::other(
+            "database",
+            format!("Could not commit reconciliation: {error}"),
+        )
+    })?;
     Ok(reconciled)
 }
 
@@ -471,7 +617,11 @@ pub fn get_setting(app: &tauri::AppHandle, key: &str) -> Option<String> {
         .flatten()
 }
 
-pub fn set_setting(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
+pub fn set_setting(
+    app: &tauri::AppHandle,
+    key: &str,
+    value: &str,
+) -> Result<(), crate::error::TidyError> {
     let connection = open(app)?;
     connection
         .execute(
@@ -479,18 +629,20 @@ pub fn set_setting(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(),
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )
-        .map_err(|error| format!("Could not save setting: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not save setting: {error}"))
+        })?;
     Ok(())
 }
 
-pub fn history(app: &tauri::AppHandle) -> Result<Vec<HistoryRecord>, String> {
+pub fn history(app: &tauri::AppHandle) -> Result<Vec<HistoryRecord>, crate::error::TidyError> {
     let path = database_path(app)?;
     // Recover any batch left pending by a crash before reporting history.
     let _ = reconcile_pending_batches(&path);
     history_at(&path)
 }
 
-pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, String> {
+pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, crate::error::TidyError> {
     let connection = open_at(path)?;
 
     #[derive(Debug)]
@@ -508,7 +660,9 @@ pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, String> {
             "SELECT id, created_at, source_folder, model, files_changed, status
              FROM batches ORDER BY created_at DESC",
         )
-        .map_err(|error| format!("Could not read history: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not read history: {error}"))
+        })?;
 
     let rows = statement
         .query_map([], |row| {
@@ -521,11 +675,15 @@ pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, String> {
                 status: row.get(5)?,
             })
         })
-        .map_err(|error| format!("Could not read history: {error}"))?;
+        .map_err(|error| {
+            TidyError::other("database", format!("Could not read history: {error}"))
+        })?;
 
     let mut batches = Vec::new();
     for row in rows {
-        batches.push(row.map_err(|error| format!("Could not read history row: {error}"))?);
+        batches.push(row.map_err(|error| {
+            TidyError::other("database", format!("Could not read history row: {error}"))
+        })?);
     }
 
     let mut result = Vec::new();
@@ -535,7 +693,9 @@ pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, String> {
                 "SELECT id, original_path, new_path, suggested_name, target_folder, moved_at
                  FROM moves WHERE batch_id = ?1 ORDER BY id ASC",
             )
-            .map_err(|error| format!("Could not read batch entries: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("database", format!("Could not read batch entries: {error}"))
+            })?;
 
         let entry_rows = entry_statement
             .query_map(params![&batch.id], |row| {
@@ -561,13 +721,15 @@ pub fn history_at(path: &Path) -> Result<Vec<HistoryRecord>, String> {
                     moved_at,
                 })
             })
-            .map_err(|error| format!("Could not read batch entries: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("database", format!("Could not read batch entries: {error}"))
+            })?;
 
         let mut entries = Vec::new();
         for entry in entry_rows {
-            entries.push(
-                entry.map_err(|error| format!("Could not read batch entry: {error}"))?,
-            );
+            entries.push(entry.map_err(|error| {
+                TidyError::other("database", format!("Could not read batch entry: {error}"))
+            })?);
         }
 
         result.push(HistoryRecord {
@@ -625,7 +787,10 @@ mod tests {
         .unwrap();
         update_move_status(&path, "watch-session", "/tmp/a.pdf", "applied", &[]).unwrap();
         finalize_batch(&path, "watch-session", "applied", 1).unwrap();
-        assert_eq!(count_moves_with_status(&path, "watch-session", "applied").unwrap(), 1);
+        assert_eq!(
+            count_moves_with_status(&path, "watch-session", "applied").unwrap(),
+            1
+        );
 
         // A second file in the same watch session reuses the batch id. The
         // batch is re-opened as pending while the new move is in flight, and
@@ -639,7 +804,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count_batch_moves(&path, "watch-session").unwrap(), 2);
-        assert_eq!(count_moves_with_status(&path, "watch-session", "applied").unwrap(), 1);
+        assert_eq!(
+            count_moves_with_status(&path, "watch-session", "applied").unwrap(),
+            1
+        );
         let info = batch_info_at(&path, "watch-session").unwrap().unwrap();
         assert_eq!(info.status, "pending");
 

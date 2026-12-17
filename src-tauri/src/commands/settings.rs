@@ -23,8 +23,7 @@ fn sanitized_settings_json(settings: &AppSettingsSnapshot) -> Result<String, Str
         map.remove("hasCloudApiKey");
         map.remove("cloudApiKeyMasked");
     }
-    serde_json::to_string(&value)
-        .map_err(|error| format!("Could not serialize settings: {error}"))
+    serde_json::to_string(&value).map_err(|error| format!("Could not serialize settings: {error}"))
 }
 
 /// Missing fields are filled from defaults, so older databases keep working
@@ -51,7 +50,9 @@ pub fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
             let legacy_key = legacy.as_str().unwrap_or("").trim().to_string();
             if !legacy_key.is_empty() {
                 match secrets::store_cloud_api_key(&legacy_key) {
-                    Ok(()) => log::info!("Migrated legacy cloud API key from SQLite to the OS keychain"),
+                    Ok(()) => {
+                        log::info!("Migrated legacy cloud API key from SQLite to the OS keychain")
+                    }
                     Err(error) => log::warn!("Could not migrate legacy cloud API key: {error}"),
                 }
             }
@@ -90,7 +91,7 @@ pub fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
 #[tauri::command(async)]
 pub fn save_settings(app: AppHandle, settings: AppSettingsSnapshot) -> Result<(), String> {
     let json = sanitized_settings_json(&settings)?;
-    db::set_setting(&app, SETTINGS_KEY, &json)
+    Ok(db::set_setting(&app, SETTINGS_KEY, &json)?)
 }
 
 /// Store a cloud API key in the OS keychain. Returns only a masked preview.
@@ -122,7 +123,8 @@ pub fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String
     });
     let text = serde_json::to_string_pretty(&payload)
         .map_err(|error| format!("Could not serialize rule pack: {error}"))?;
-    std::fs::write(target_path, text).map_err(|error| format!("Could not write rule pack: {error}"))?;
+    std::fs::write(target_path, text)
+        .map_err(|error| format!("Could not write rule pack: {error}"))?;
     Ok(target.to_string())
 }
 
@@ -134,22 +136,26 @@ pub fn import_rule_pack(path: String) -> Result<RulePackImport, String> {
     if target.is_empty() {
         return Err("Choose a rule pack file to import".to_string());
     }
-    let metadata = std::fs::metadata(target).map_err(|error| format!("Could not open rule pack: {error}"))?;
+    let metadata =
+        std::fs::metadata(target).map_err(|error| format!("Could not open rule pack: {error}"))?;
     if !metadata.is_file() {
         return Err("Rule pack must be a file".to_string());
     }
     if metadata.len() > MAX_RULE_PACK_BYTES {
         return Err("Rule pack is larger than 512 KB".to_string());
     }
-    let raw = std::fs::read_to_string(target).map_err(|error| format!("Could not read rule pack: {error}"))?;
-    let value: Value = serde_json::from_str(&raw)
-        .map_err(|_| "Rule pack is not valid JSON".to_string())?;
+    let raw = std::fs::read_to_string(target)
+        .map_err(|error| format!("Could not read rule pack: {error}"))?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|_| "Rule pack is not valid JSON".to_string())?;
     let items = value
         .get("rules")
         .and_then(Value::as_array)
         .cloned()
         .or_else(|| value.as_array().cloned())
-        .ok_or_else(|| "Rule pack must be a JSON array or an object with a \"rules\" array".to_string())?;
+        .ok_or_else(|| {
+            "Rule pack must be a JSON array or an object with a \"rules\" array".to_string()
+        })?;
 
     let mut rules = Vec::new();
     let mut skipped = 0usize;
@@ -267,7 +273,10 @@ mod tests {
         assert_eq!(saved, path_string);
 
         let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(raw.get("tidylocalRulePack").and_then(Value::as_u64), Some(1));
+        assert_eq!(
+            raw.get("tidylocalRulePack").and_then(Value::as_u64),
+            Some(1)
+        );
         assert!(raw.get("exportedAt").and_then(Value::as_str).is_some());
         assert_eq!(raw["rules"].as_array().unwrap().len(), 2);
 

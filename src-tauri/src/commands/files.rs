@@ -143,9 +143,7 @@ pub(crate) fn copy_verify_publish(from: &Path, to: &Path) -> Result<(), String> 
         // Remove the source only after the destination is published and flushed.
         if let Err(error) = fs::remove_file(from) {
             let _ = fs::remove_file(to);
-            return Err(format!(
-                "Could not remove source file after copy: {error}"
-            ));
+            return Err(format!("Could not remove source file after copy: {error}"));
         }
         Ok(())
     })();
@@ -207,12 +205,13 @@ pub fn apply_changes_with(
 
     for change in changes {
         let source_input = PathBuf::from(&change.original_path);
-        let outcome = |status: &str, new_path: Option<String>, message: Option<String>| ApplyOutcome {
-            original_path: change.original_path.clone(),
-            new_path,
-            status: status.to_string(),
-            message,
-        };
+        let outcome =
+            |status: &str, new_path: Option<String>, message: Option<String>| ApplyOutcome {
+                original_path: change.original_path.clone(),
+                new_path,
+                status: status.to_string(),
+                message,
+            };
         let destination = match util::resolve_safe_target(
             &canonical_root,
             &source_input,
@@ -227,16 +226,16 @@ pub fn apply_changes_with(
                 continue;
             }
         };
-        let canonical_source = match util::resolve_existing_within_root(&canonical_root, &source_input)
-        {
-            Ok(source) => source,
-            Err(error) => {
-                log::warn!("Skipping {}: {error}", change.original_path);
-                skipped += 1;
-                outcomes.push(outcome("skipped", None, Some(error.to_string())));
-                continue;
-            }
-        };
+        let canonical_source =
+            match util::resolve_existing_within_root(&canonical_root, &source_input) {
+                Ok(source) => source,
+                Err(error) => {
+                    log::warn!("Skipping {}: {error}", change.original_path);
+                    skipped += 1;
+                    outcomes.push(outcome("skipped", None, Some(error.to_string())));
+                    continue;
+                }
+            };
 
         // Source == destination: nothing to move or rename. Report it as
         // `unchanged` instead of silently renaming to `name_1.ext`.
@@ -396,8 +395,8 @@ pub fn apply_changes_with(
         Some(database_path) => {
             // Count the whole batch (a reused Watch session batch may already
             // contain earlier applied/failed moves).
-            let applied_total = db::count_moves_with_status(database_path, &batch_id, "applied")?
-                as usize;
+            let applied_total =
+                db::count_moves_with_status(database_path, &batch_id, "applied")? as usize;
             let total_moves = db::count_batch_moves(database_path, &batch_id)? as usize;
             let status = if applied_total == 0 {
                 "failed"
@@ -439,19 +438,10 @@ pub fn apply_changes(
         return Err("An approved source folder is required".to_string());
     }
     let path = db::database_path(&app)?;
-    apply_changes_with(
-        Some(&path),
-        Path::new(&root),
-        batch_id,
-        changes,
-        model,
-    )
+    apply_changes_with(Some(&path), Path::new(&root), batch_id, changes, model)
 }
 
-fn remove_empty_tracked_folders(
-    canonical_root: &Path,
-    folders: &BTreeSet<String>,
-) -> usize {
+fn remove_empty_tracked_folders(canonical_root: &Path, folders: &BTreeSet<String>) -> usize {
     let root_text = canonical_root.to_string_lossy().into_owned();
     let mut sorted: Vec<&String> = folders.iter().collect();
     sorted.sort_by(|left, right| right.len().cmp(&left.len()));
@@ -529,7 +519,10 @@ fn restore_one(
             );
         }
         Err(error) => {
-            return outcome("failed", Some(format!("Could not inspect moved file: {error}")));
+            return outcome(
+                "failed",
+                Some(format!("Could not inspect moved file: {error}")),
+            );
         }
     };
     if source_metadata.file_type().is_symlink() || !source_metadata.is_file() {
@@ -660,14 +653,12 @@ pub fn undo_batch(app: AppHandle, batch_id: String) -> Result<UndoResult, String
 
 #[tauri::command(async)]
 pub fn get_history(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
-    db::history(&app)
+    Ok(db::history(&app)?)
 }
 
 #[tauri::command(async)]
 pub fn get_database_path(app: AppHandle) -> Result<String, String> {
-    Ok(db::database_path(&app)?
-        .to_string_lossy()
-        .into_owned())
+    Ok(db::database_path(&app)?.to_string_lossy().into_owned())
 }
 
 /// Clear the local undo journal (batches + move entries). Only history rows
@@ -676,7 +667,7 @@ pub fn get_database_path(app: AppHandle) -> Result<String, String> {
 #[tauri::command(async)]
 pub fn clear_history(app: AppHandle) -> Result<ClearHistoryResult, String> {
     let path = db::database_path(&app)?;
-    db::clear_history_at(&path)
+    Ok(db::clear_history_at(&path)?)
 }
 
 /// Move explicitly selected duplicate copies inside `root` to the OS Recycle
@@ -704,7 +695,10 @@ pub fn move_duplicates_to_trash(root: String, paths: Vec<String>) -> Result<Tras
         match trash::delete(&safe_candidate) {
             Ok(()) => moved += 1,
             Err(error) => {
-                log::warn!("Could not move {} to trash: {error}", safe_candidate.display());
+                log::warn!(
+                    "Could not move {} to trash: {error}",
+                    safe_candidate.display()
+                );
                 skipped += 1;
             }
         }
@@ -752,7 +746,11 @@ mod tests {
             None,
             &root,
             "batch-test".into(),
-            vec![change(&source, "2026-03-02 Invoice.pdf", "Documents/Invoices")],
+            vec![change(
+                &source,
+                "2026-03-02 Invoice.pdf",
+                "Documents/Invoices",
+            )],
             "rules".into(),
         )
         .unwrap();
@@ -801,7 +799,11 @@ mod tests {
             .find(|outcome| outcome.original_path.ends_with("Report.pdf"))
             .expect("unchanged outcome");
         assert_eq!(unchanged.status, "unchanged");
-        assert!(unchanged.new_path.as_deref().unwrap().ends_with("Report.pdf"));
+        assert!(unchanged
+            .new_path
+            .as_deref()
+            .unwrap()
+            .ends_with("Report.pdf"));
         assert!(unchanged.message.is_some());
 
         let applied = result
@@ -810,7 +812,11 @@ mod tests {
             .find(|outcome| outcome.original_path.ends_with("scan_0007.pdf"))
             .expect("applied outcome");
         assert_eq!(applied.status, "applied");
-        assert!(applied.new_path.as_deref().unwrap().ends_with("Invoice.pdf"));
+        assert!(applied
+            .new_path
+            .as_deref()
+            .unwrap()
+            .ends_with("Invoice.pdf"));
 
         assert!(already.is_file(), "no-op source must stay put");
         assert!(!organized.join("Report_1.pdf").exists());
@@ -957,7 +963,11 @@ mod tests {
             Some(&db_path),
             &root,
             "batch-journal".into(),
-            vec![change(&source, "2026-03-02 Report.pdf", "Documents/Reports")],
+            vec![change(
+                &source,
+                "2026-03-02 Report.pdf",
+                "Documents/Reports",
+            )],
             "rules".into(),
         )
         .unwrap();
@@ -1017,9 +1027,7 @@ mod tests {
         let reconciled = db::reconcile_pending_batches(&db_path).unwrap();
         assert_eq!(reconciled, 1);
 
-        let batch = db::batch_info_at(&db_path, "batch-crash")
-            .unwrap()
-            .unwrap();
+        let batch = db::batch_info_at(&db_path, "batch-crash").unwrap().unwrap();
         assert_eq!(batch.status, "applied");
         let moves = db::batch_moves_with_status(&db_path, "batch-crash").unwrap();
         assert_eq!(moves[0].status, "applied");
