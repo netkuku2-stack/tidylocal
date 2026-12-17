@@ -113,6 +113,14 @@ impl From<TidyError> for String {
     }
 }
 
+// Staged migration in the other direction: migrated callers can use `?` on
+// modules that still return String until every module is converted.
+impl From<String> for TidyError {
+    fn from(message: String) -> Self {
+        Self::other("internal", message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

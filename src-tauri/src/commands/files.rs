@@ -223,7 +223,7 @@ pub fn apply_changes_with(
             Err(error) => {
                 log::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
-                outcomes.push(outcome("skipped", None, Some(error)));
+                outcomes.push(outcome("skipped", None, Some(error.to_string())));
                 continue;
             }
         };
@@ -233,7 +233,7 @@ pub fn apply_changes_with(
             Err(error) => {
                 log::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
-                outcomes.push(outcome("skipped", None, Some(error)));
+                outcomes.push(outcome("skipped", None, Some(error.to_string())));
                 continue;
             }
         };
@@ -259,7 +259,7 @@ pub fn apply_changes_with(
             Err(error) => {
                 log::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
-                outcomes.push(outcome("skipped", None, Some(error)));
+                outcomes.push(outcome("skipped", None, Some(error.to_string())));
                 continue;
             }
         };
@@ -370,7 +370,7 @@ pub fn apply_changes_with(
                     original_path: item.client_path.clone(),
                     new_path: None,
                     status: "failed".to_string(),
-                    message: Some(error),
+                    message: Some(error.to_string()),
                 });
                 if let Some(database_path) = database {
                     let _ = db::update_move_status(
@@ -539,7 +539,7 @@ fn restore_one(
         );
     }
     if let Err(error) = util::resolve_existing_within_root(canonical_root, &source) {
-        return outcome("failed", Some(error));
+        return outcome("failed", Some(error.to_string()));
     }
 
     // Never overwrite a file that now occupies the original path; report the
@@ -553,7 +553,7 @@ fn restore_one(
 
     let destination = match util::resolve_restore_destination(canonical_root, &original) {
         Ok(destination) => destination,
-        Err(error) => return outcome("failed", Some(error)),
+        Err(error) => return outcome("failed", Some(error.to_string())),
     };
     if let Some(parent) = destination.parent() {
         if let Err(error) = fs::create_dir_all(parent) {
@@ -581,7 +581,7 @@ fn restore_one(
             }
             outcome("restored", None)
         }
-        Err(error) => outcome("failed", Some(error)),
+        Err(error) => outcome("failed", Some(error.to_string())),
     }
 }
 

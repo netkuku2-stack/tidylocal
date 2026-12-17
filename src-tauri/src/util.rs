@@ -11,6 +11,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::error::TidyError;
+
 /// Maximum characters in a user/AI supplied relative folder path.
 pub const MAX_TARGET_FOLDER_LEN: usize = 128;
 /// Maximum number of directory components in a relative folder path.
@@ -310,53 +312,53 @@ pub fn path_within(root: &str, child: &str) -> bool {
 /// components, control characters, reserved device names and over-long or
 /// over-nested paths. `strict` additionally allows only ASCII alphanumerics,
 /// spaces, `_`, `-` and forward slashes (used for AI output).
-pub fn validate_relative_folder(folder: &str, strict: bool) -> Result<Vec<String>, String> {
+pub fn validate_relative_folder(folder: &str, strict: bool) -> Result<Vec<String>, TidyError> {
     let trimmed = folder.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
     if trimmed.chars().count() > MAX_TARGET_FOLDER_LEN {
-        return Err("Target folder path is too long".to_string());
+        return Err(TidyError::PathEscape("Target folder path is too long".to_string()));
     }
     if trimmed.chars().any(|character| character.is_control()) {
-        return Err("Target folder contains control characters".to_string());
+        return Err(TidyError::PathEscape("Target folder contains control characters".to_string()));
     }
     let first = trimmed.chars().next().unwrap_or_default();
     if first == '/' || first == '\\' {
-        return Err("Target folder must be a relative path".to_string());
+        return Err(TidyError::PathEscape("Target folder must be a relative path".to_string()));
     }
     if trimmed.contains(':') {
-        return Err("Target folder must not contain ':' or a drive prefix".to_string());
+        return Err(TidyError::PathEscape("Target folder must not contain ':' or a drive prefix".to_string()));
     }
     if trimmed.starts_with("//") || trimmed.starts_with("\\\\") {
-        return Err("Target folder must not be a UNC path".to_string());
+        return Err(TidyError::PathEscape("Target folder must not be a UNC path".to_string()));
     }
     if strict && trimmed.contains('\\') {
-        return Err("Target folder must use '/' separators".to_string());
+        return Err(TidyError::PathEscape("Target folder must use '/' separators".to_string()));
     }
 
     let normalized = trimmed.replace('\\', "/");
     if normalized.contains("//") {
-        return Err("Target folder contains an empty path component".to_string());
+        return Err(TidyError::PathEscape("Target folder contains an empty path component".to_string()));
     }
 
     let mut components = Vec::new();
     for raw in normalized.split('/') {
         let part = raw.trim();
         if part.is_empty() {
-            return Err("Target folder contains an empty path component".to_string());
+            return Err(TidyError::PathEscape("Target folder contains an empty path component".to_string()));
         }
         if part == "." || part == ".." {
-            return Err("Target folder must not contain '.' or '..' components".to_string());
+            return Err(TidyError::PathEscape("Target folder must not contain '.' or '..' components".to_string()));
         }
         if part.ends_with('.') || part.ends_with(' ') {
-            return Err("Target folder component ends with a dot or space".to_string());
+            return Err(TidyError::PathEscape("Target folder component ends with a dot or space".to_string()));
         }
         if part.chars().count() > 64 {
-            return Err("Target folder component is too long".to_string());
+            return Err(TidyError::PathEscape("Target folder component is too long".to_string()));
         }
         if is_windows_reserved(part) {
-            return Err("Target folder uses a reserved device name".to_string());
+            return Err(TidyError::PathEscape("Target folder uses a reserved device name".to_string()));
         }
         let allowed = if strict {
             part.chars()
@@ -371,18 +373,18 @@ pub fn validate_relative_folder(folder: &str, strict: bool) -> Result<Vec<String
             })
         };
         if !allowed {
-            return Err(format!(
+            return Err(TidyError::PathEscape(format!(
                 "Target folder component contains unsupported characters: {part}"
-            ));
+            )));
         }
         components.push(part.to_string());
     }
 
     if components.is_empty() {
-        return Err("Target folder is empty".to_string());
+        return Err(TidyError::PathEscape("Target folder is empty".to_string()));
     }
     if components.len() > MAX_TARGET_FOLDER_DEPTH {
-        return Err("Target folder is nested too deeply".to_string());
+        return Err(TidyError::PathEscape("Target folder is nested too deeply".to_string()));
     }
     Ok(components)
 }
@@ -449,20 +451,20 @@ pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
 }
 
 /// Canonicalise an approved root folder and verify it is a directory.
-pub fn canonical_approved_root(approved_root: &Path) -> Result<PathBuf, String> {
+pub fn canonical_approved_root(approved_root: &Path) -> Result<PathBuf, TidyError> {
     let canonical = strip_verbatim_prefix(fs::canonicalize(approved_root).map_err(|error| {
-        format!(
+        TidyError::PathEscape(format!(
             "Approved root is not accessible ({}): {error}",
             approved_root.display()
-        )
+        ))
     })?);
     let metadata = fs::metadata(&canonical)
-        .map_err(|error| format!("Could not inspect approved root: {error}"))?;
+        .map_err(|error| TidyError::PathEscape(format!("Could not inspect approved root: {error}")))?;
     if !metadata.is_dir() {
-        return Err(format!(
+        return Err(TidyError::PathEscape(format!(
             "Approved root is not a directory: {}",
             approved_root.display()
-        ));
+        )));
     }
     Ok(canonical)
 }
@@ -472,62 +474,62 @@ pub fn canonical_approved_root(approved_root: &Path) -> Result<PathBuf, String> 
 pub fn resolve_existing_within_root(
     approved_root: &Path,
     candidate: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, TidyError> {
     let canonical_root = canonical_approved_root(approved_root)?;
     let metadata = fs::symlink_metadata(candidate)
-        .map_err(|error| format!("File is not accessible ({}): {error}", candidate.display()))?;
+        .map_err(|error| TidyError::PathEscape(format!("File is not accessible ({}): {error}", candidate.display())))?;
     if metadata.file_type().is_symlink() {
-        return Err(format!(
+        return Err(TidyError::PathEscape(format!(
             "Refusing to operate on symlink: {}",
             candidate.display()
-        ));
+        )));
     }
     if !metadata.is_file() {
-        return Err(format!(
+        return Err(TidyError::PathEscape(format!(
             "Not a regular file: {}",
             candidate.display()
-        ));
+        )));
     }
     let canonical = strip_verbatim_prefix(
         fs::canonicalize(candidate)
-            .map_err(|error| format!("Could not resolve file path: {error}"))?,
+            .map_err(|error| TidyError::PathEscape(format!("Could not resolve file path: {error}")))?,
     );
     if canonical == canonical_root || !canonical.starts_with(&canonical_root) {
-        return Err(format!(
+        return Err(TidyError::PathEscape(format!(
             "Path is outside the approved folder: {}",
             candidate.display()
-        ));
+        )));
     }
     Ok(canonical)
 }
 
 /// Walk destination directory components under `canonical_root`, rejecting any
 /// existing symlink/junction component. Returns the final directory path.
-fn walk_safe_components(canonical_root: &Path, components: &[String]) -> Result<PathBuf, String> {
+fn walk_safe_components(canonical_root: &Path, components: &[String]) -> Result<PathBuf, TidyError> {
     let mut current = canonical_root.to_path_buf();
     for component in components {
         let next = current.join(component);
         match fs::symlink_metadata(&next) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
-                    return Err(format!(
+                    return Err(TidyError::PathEscape(format!(
                         "Refusing symlinked destination folder: {}",
                         next.display()
-                    ));
+                    )));
                 }
                 if !metadata.is_dir() {
-                    return Err(format!(
+                    return Err(TidyError::PathEscape(format!(
                         "Destination component is not a directory: {}",
                         next.display()
-                    ));
+                    )));
                 }
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
+                return Err(TidyError::PathEscape(format!(
                     "Could not inspect destination folder ({}): {error}",
                     next.display()
-                ))
+                )))
             }
         }
         current = next;
@@ -552,7 +554,7 @@ pub fn resolve_safe_target(
     source: &Path,
     target_folder: &str,
     suggested_name: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, TidyError> {
     let canonical_root = canonical_approved_root(approved_root)?;
     let components = validate_relative_folder(target_folder, false)?;
     let canonical_source = resolve_existing_within_root(&canonical_root, source)?;
@@ -564,7 +566,9 @@ pub fn resolve_safe_target(
         .and_then(|value| value.to_str())
         .unwrap_or("file");
     let filename = suggested_name_for_source(source_name, suggested_name).ok_or_else(|| {
-        format!("Refusing suggested name that changes or hides the file extension: {suggested_name}")
+        TidyError::PathEscape(format!(
+            "Refusing suggested name that changes or hides the file extension: {suggested_name}"
+        ))
     })?;
     // A row whose folder and name already match the file on disk is a no-op.
     // Return the source path itself instead of treating it as a collision and
@@ -583,16 +587,16 @@ pub fn resolve_safe_target(
 pub fn resolve_restore_destination(
     approved_root: &Path,
     original_path: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, TidyError> {
     let canonical_root = canonical_approved_root(approved_root)?;
     let relative = original_path
         .strip_prefix(&canonical_root)
         .or_else(|_| original_path.strip_prefix(approved_root))
         .map_err(|_| {
-            format!(
+            TidyError::PathEscape(format!(
                 "Recorded path is outside the approved folder: {}",
                 original_path.display()
-            )
+            ))
         })?;
 
     let mut components: Vec<String> = Vec::new();
@@ -601,17 +605,17 @@ pub fn resolve_restore_destination(
             Component::Normal(value) => {
                 let text = value
                     .to_str()
-                    .ok_or_else(|| "Recorded path is not valid UTF-8".to_string())?;
+                    .ok_or_else(|| TidyError::PathEscape("Recorded path is not valid UTF-8".to_string()))?;
                 components.push(text.to_string());
             }
             _ => {
-                return Err("Recorded path contains an unsafe component".to_string());
+                return Err(TidyError::PathEscape("Recorded path contains an unsafe component".to_string()));
             }
         }
     }
     let (filename, folder_components) = components
         .split_last()
-        .ok_or_else(|| "Recorded path has no file name".to_string())?;
+        .ok_or_else(|| TidyError::PathEscape("Recorded path has no file name".to_string()))?;
     let folder = folder_components.join("/");
     let validated = validate_relative_folder(&folder, false)?;
     let directory = walk_safe_components(&canonical_root, &validated)?;
