@@ -232,11 +232,13 @@ async fn organize_folder(arguments: &Value) -> Result<String, TidyError> {
         .model
         .clone()
         .unwrap_or_else(|| format!("mcp:{}", args.mode));
-    let batch_id = format!(
-        "mcp-{}-{}",
-        chrono::Utc::now().timestamp(),
-        &Uuid::new_v4().to_string()[..8]
-    );
+    let uuid_prefix: String = Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect();
+    let batch_id = format!("mcp-{}-{}", chrono::Utc::now().timestamp(), uuid_prefix);
     let database = db::database_path_standalone()?;
     let result = apply_changes_with(
         Some(&database),

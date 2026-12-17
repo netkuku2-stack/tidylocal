@@ -125,9 +125,18 @@ fn find_date(text: &str) -> Option<String> {
     }
 
     let months = [
-        ("jan", "01"), ("feb", "02"), ("mar", "03"), ("apr", "04"),
-        ("may", "05"), ("jun", "06"), ("jul", "07"), ("aug", "08"),
-        ("sep", "09"), ("oct", "10"), ("nov", "11"), ("dec", "12"),
+        ("jan", "01"),
+        ("feb", "02"),
+        ("mar", "03"),
+        ("apr", "04"),
+        ("may", "05"),
+        ("jun", "06"),
+        ("jul", "07"),
+        ("aug", "08"),
+        ("sep", "09"),
+        ("oct", "10"),
+        ("nov", "11"),
+        ("dec", "12"),
     ];
     let lower = text.to_lowercase();
     for (month, number) in months {
@@ -136,7 +145,9 @@ fn find_date(text: &str) -> Option<String> {
             if let Some(captures) = regex.captures(&lower) {
                 return Some(format!(
                     "{}-{}-{:02}",
-                    &captures[2], number, captures[1].parse::<u32>().ok()?
+                    &captures[2],
+                    number,
+                    captures[1].parse::<u32>().ok()?
                 ));
             }
         }
@@ -154,7 +165,7 @@ fn extension_of(name: &str) -> String {
 
 /// Convert EXIF's `YYYY:MM:DD HH:MM:SS` into the ISO date used in filenames.
 pub fn exif_date_to_iso(raw: &str) -> Option<String> {
-    let date = raw.trim().split_whitespace().next().unwrap_or("");
+    let date = raw.split_whitespace().next().unwrap_or("");
     let parts: Vec<&str> = date.split(':').collect();
     if parts.len() != 3 {
         return None;
@@ -259,8 +270,7 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
             let exif_date_raw = file.exif_date.as_deref();
             let exif_iso = exif_date_raw.and_then(exif_date_to_iso);
             let camera = camera_label(file.exif_camera.as_deref());
-            let has_exif =
-                exif_supported(&extension) && (exif_iso.is_some() || camera.is_some());
+            let has_exif = exif_supported(&extension) && (exif_iso.is_some() || camera.is_some());
 
             if has_exif {
                 let date = exif_iso
@@ -273,9 +283,7 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                     format!("{date} {cleaned}")
                 };
                 let suggested_name = util::safe_filename(&match &camera {
-                    Some(model)
-                        if !cleaned.to_lowercase().contains(&model.to_lowercase()) =>
-                    {
+                    Some(model) if !cleaned.to_lowercase().contains(&model.to_lowercase()) => {
                         format!("{core} - {model}.{extension}")
                     }
                     _ => format!("{core}.{extension}"),
@@ -346,7 +354,10 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
             };
 
             let suggested_name = util::safe_filename(&if !label.is_empty() {
-                if cleaned.is_empty() || cleaned.to_lowercase().contains(&label.to_lowercase()) || cleaned.len() < 10 {
+                if cleaned.is_empty()
+                    || cleaned.to_lowercase().contains(&label.to_lowercase())
+                    || cleaned.len() < 10
+                {
                     format!("{} {}.{}", date, label, extension)
                 } else {
                     format!("{} {} - {}.{}", date, label, cleaned, extension)
@@ -388,11 +399,20 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                 } else {
                     "date from file timestamp"
                 };
-                format!("Matched '{}' in {} · {}", label.to_lowercase(), source, date_source)
+                format!(
+                    "Matched '{}' in {} · {}",
+                    label.to_lowercase(),
+                    source,
+                    date_source
+                )
             } else {
                 format!(
                     "Classified by extension · date from {}",
-                    if content_date.is_some() { "content" } else { "file timestamp" }
+                    if content_date.is_some() {
+                        "content"
+                    } else {
+                        "file timestamp"
+                    }
                 )
             };
 
@@ -475,7 +495,10 @@ mod tests {
     #[test]
     fn keyword_in_content_outscores_filename_only_and_uses_content_date() {
         let result = analyze(
-            &[sample_file("scan_001.pdf", "Please find the receipt attached for March 3, 2024")],
+            &[sample_file(
+                "scan_001.pdf",
+                "Please find the receipt attached for March 3, 2024",
+            )],
             &[],
         );
         assert_eq!(result[0].target_folder, "Documents/Receipts");
@@ -504,7 +527,10 @@ mod tests {
     #[test]
     fn wildcard_patterns_match_expected_names() {
         assert!(matches_pattern("report*.pdf", "report-final.pdf"));
-        assert!(matches_pattern("Screenshot (*).png", "Screenshot (128).png"));
+        assert!(matches_pattern(
+            "Screenshot (*).png",
+            "Screenshot (128).png"
+        ));
         assert!(matches_pattern("*invoice*.pdf", "draft-invoice-acme.pdf"));
         assert!(!matches_pattern("report*.pdf", "my-report.pdf"));
     }
@@ -517,8 +543,14 @@ mod tests {
 
         // Regression: two-digit days and months must not be truncated to their
         // first digit ("18" used to parse as "01").
-        assert_eq!(find_date("Receipt Date: 2026-02-18"), Some("2026-02-18".into()));
-        assert_eq!(find_date("Report Date: 2026-04-12"), Some("2026-04-12".into()));
+        assert_eq!(
+            find_date("Receipt Date: 2026-02-18"),
+            Some("2026-02-18".into())
+        );
+        assert_eq!(
+            find_date("Report Date: 2026-04-12"),
+            Some("2026-04-12".into())
+        );
         assert_eq!(find_date("due 2026-12-27"), Some("2026-12-27".into()));
     }
 
@@ -534,7 +566,11 @@ mod tests {
         assert_eq!(result[0].target_folder, "Documents/Contracts");
         assert!(result[0].suggested_name.contains("Contract"));
         assert!(result[0].suggested_name.contains("2026-02-27"));
-        assert!(result[0].reason.contains("file name"), "{}", result[0].reason);
+        assert!(
+            result[0].reason.contains("file name"),
+            "{}",
+            result[0].reason
+        );
 
         // Lecture notes mention "report" once; the filename says notes.
         let notes = sample_file(

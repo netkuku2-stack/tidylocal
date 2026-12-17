@@ -488,7 +488,7 @@ pub fn apply_changes(
 fn remove_empty_tracked_folders(canonical_root: &Path, folders: &BTreeSet<String>) -> usize {
     let root_text = canonical_root.to_string_lossy().into_owned();
     let mut sorted: Vec<&String> = folders.iter().collect();
-    sorted.sort_by(|left, right| right.len().cmp(&left.len()));
+    sorted.sort_by_key(|left| std::cmp::Reverse(left.len()));
     let mut removed = 0usize;
     for folder in sorted {
         if !util::path_within(&root_text, folder) {

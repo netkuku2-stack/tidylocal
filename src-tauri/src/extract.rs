@@ -98,8 +98,7 @@ pub fn read_exif(path: &Path, extension: &str) -> Option<ExifInfo> {
     // Most cameras write DateTimeOriginal; fall back to IFD0 DateTime when the
     // Exif sub-IFD is absent (common on edited/scanned images).
     let date = tag_text(Tag::DateTimeOriginal).or_else(|| tag_text(Tag::DateTime));
-    let camera = tag_text(Tag::Model)
-        .filter(|value| !value.eq_ignore_ascii_case("unknown"));
+    let camera = tag_text(Tag::Model).filter(|value| !value.eq_ignore_ascii_case("unknown"));
 
     if date.is_none() && camera.is_none() {
         return None;
@@ -112,12 +111,10 @@ pub fn category_for_extension(extension: &str) -> &'static str {
     match extension {
         "pdf" => "pdf",
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "heic" | "tiff" | "tif" => "image",
-        "doc" | "docx" | "txt" | "md" | "rtf" | "odt" | "xls" | "xlsx" | "csv" => {
-            "document"
-        }
+        "doc" | "docx" | "txt" | "md" | "rtf" | "odt" | "xls" | "xlsx" | "csv" => "document",
         "zip" | "rar" | "7z" | "tar" | "gz" => "archive",
-        "py" | "js" | "jsx" | "ts" | "tsx" | "rs" | "go" | "java" | "c" | "h" | "cpp"
-        | "html" | "css" | "json" | "yaml" | "yml" | "toml" | "sh" => "code",
+        "py" | "js" | "jsx" | "ts" | "tsx" | "rs" | "go" | "java" | "c" | "h" | "cpp" | "html"
+        | "css" | "json" | "yaml" | "yml" | "toml" | "sh" => "code",
         _ => "other",
     }
 }
@@ -246,11 +243,12 @@ fn strip_xml(xml: &str, limit: usize) -> String {
 /// Strips XML tags and decodes the common entities, inserting a space where
 /// each tag used to be so adjacent spreadsheet cells never run together.
 fn xml_to_text(xml: &str, limit: usize) -> String {
-    static TAG_PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let pattern = TAG_PATTERN.get_or_init(|| {
-        regex::Regex::new(r"<[^>]*>").expect("XML tag pattern is valid")
-    });
-    let stripped = pattern.replace_all(xml, " ");
+    static TAG_PATTERN: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let pattern = TAG_PATTERN.get_or_init(|| regex::Regex::new(r"<[^>]*>").ok());
+    let stripped = pattern
+        .as_ref()
+        .map(|pattern| pattern.replace_all(xml, " ").into_owned())
+        .unwrap_or_else(|| xml.to_string());
     let decoded = stripped
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -324,10 +322,7 @@ fn extract_docx(path: &Path, limit: usize) -> Option<String> {
     let mut archive = zip::ZipArchive::new(file).ok()?;
     let entry = archive.by_name("word/document.xml").ok()?;
     let mut bytes = Vec::new();
-    entry
-        .take(DOCX_XML_LIMIT)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    entry.take(DOCX_XML_LIMIT).read_to_end(&mut bytes).ok()?;
     let xml = String::from_utf8_lossy(&bytes);
     Some(strip_xml(&xml, limit))
 }
@@ -341,9 +336,9 @@ pub fn extract_text(path: &Path, extension: &str) -> Option<String> {
 /// stay short.
 pub fn extract_text_with_limit(path: &Path, extension: &str, limit: usize) -> Option<String> {
     match extension {
-        "txt" | "md" | "csv" | "json" | "log" | "py" | "js" | "jsx" | "ts" | "tsx"
-        | "rs" | "go" | "java" | "c" | "h" | "cpp" | "html" | "css" | "yaml" | "yml"
-        | "toml" | "xml" | "ini" | "sh" => read_plain_text(path, limit),
+        "txt" | "md" | "csv" | "json" | "log" | "py" | "js" | "jsx" | "ts" | "tsx" | "rs"
+        | "go" | "java" | "c" | "h" | "cpp" | "html" | "css" | "yaml" | "yml" | "toml" | "xml"
+        | "ini" | "sh" => read_plain_text(path, limit),
         "pdf" => extract_pdf(path, limit),
         "docx" | "odt" => extract_docx(path, limit),
         "xlsx" => extract_xlsx(path, limit),
@@ -432,7 +427,8 @@ mod tests {
         );
         let path = std::env::temp_dir().join(unique);
         let shared = r#"<?xml version="1.0"?><sst><si><t>Invoice</t></si><si><t>ACME &amp; Co</t></si><si><t>Total</t></si></sst>"#;
-        let sheet = r#"<worksheet><sheetData><row><c><v>1250</v></c></row></sheetData></worksheet>"#;
+        let sheet =
+            r#"<worksheet><sheetData><row><c><v>1250</v></c></row></sheetData></worksheet>"#;
         {
             let file = fs::File::create(&path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
@@ -491,7 +487,10 @@ mod tests {
         }
 
         let text = extract_text(&path, "ods").unwrap();
-        assert!(text.contains("Quarterly Budget"), "missing ODS text: {text}");
+        assert!(
+            text.contains("Quarterly Budget"),
+            "missing ODS text: {text}"
+        );
         assert!(text.contains("4200"), "missing ODS number: {text}");
         let _ = fs::remove_file(&path);
     }

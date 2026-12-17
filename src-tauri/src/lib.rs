@@ -2,6 +2,8 @@
 //! content extraction, tiered analysis, reversible file moves, background
 //! watching and local persistence.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 mod commands;
 mod db;
 mod error;
@@ -28,8 +30,8 @@ use commands::{
     scan::{cancel_operation, scan_directory},
     search::{index_folder, open_indexed_file, search_files},
     settings::{
-        clear_cloud_api_key, export_rule_pack, import_rule_pack, load_settings,
-        save_cloud_api_key, save_settings,
+        clear_cloud_api_key, export_rule_pack, import_rule_pack, load_settings, save_cloud_api_key,
+        save_settings,
     },
     system::get_system_info,
     watch::{get_watch_status, start_watch, stop_watch},
@@ -38,7 +40,7 @@ use watch::WatchState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -117,16 +119,16 @@ pub fn run() {
             });
 
             crate::tray::setup_tray(app)?;
-            app.global_shortcut().on_shortcut(
-                "Alt+Shift+T",
-                |app, _shortcut, event| {
+            app.global_shortcut()
+                .on_shortcut("Alt+Shift+T", |app, _shortcut, event| {
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         crate::tray::handle_shortcut(app);
                     }
-                },
-            )?;
+                })?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running TidyLocal");
+        .run(tauri::generate_context!());
+    if let Err(error) = result {
+        eprintln!("TidyLocal could not start: {error}");
+    }
 }
