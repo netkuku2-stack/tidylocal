@@ -39,6 +39,7 @@ pub fn cancel_operation() {
 }
 
 use crate::{
+    error::TidyError,
     extract::{category_for_extension, extract_text, make_thumbnail, read_exif},
     models::{FileMeta, ScanOptions, ScanProgressEvent},
 };
@@ -116,7 +117,10 @@ fn collect_paths_with_limit(root: &Path, recursive: bool, limit: usize) -> Vec<P
                 break;
             }
             // Do not follow symlinks in top-level scans either.
-            let is_file = entry.file_type().map(|kind| kind.is_file()).unwrap_or(false);
+            let is_file = entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false);
             if is_file {
                 paths.push(entry.path());
             }
@@ -252,7 +256,13 @@ fn mark_duplicates(files: &mut [FileMeta]) {
         if indices.len() < 2 {
             continue;
         }
-        indices.sort_by(|a, b| files[*a].path.len().cmp(&files[*b].path.len()).then_with(|| files[*a].path.cmp(&files[*b].path)));
+        indices.sort_by(|a, b| {
+            files[*a]
+                .path
+                .len()
+                .cmp(&files[*b].path.len())
+                .then_with(|| files[*a].path.cmp(&files[*b].path))
+        });
         let original = files[indices[0]].path.clone();
         for index in indices {
             files[index].duplicate_group = Some(hash.clone());
@@ -269,13 +279,13 @@ pub fn scan_files_with_progress<F>(
     path: &str,
     options: ScanOptions,
     progress: Option<F>,
-) -> Result<Vec<FileMeta>, String>
+) -> Result<Vec<FileMeta>, TidyError>
 where
     F: Fn(u32, &str),
 {
     let root = PathBuf::from(path);
     if !root.is_dir() {
-        return Err(format!("Not a directory: {path}"));
+        return Err(TidyError::other("scan", format!("Not a directory: {path}")));
     }
     reset_cancel();
 
@@ -288,11 +298,11 @@ where
     let mut files = Vec::with_capacity(paths.len());
 
     if is_cancelled() {
-        return Err(CANCELLED_MESSAGE.to_string());
+        return Err(TidyError::Cancelled);
     }
     for (index, file_path) in paths.iter().enumerate() {
         if is_cancelled() {
-            return Err(CANCELLED_MESSAGE.to_string());
+            return Err(TidyError::Cancelled);
         }
         if let Some(meta) = describe_file(file_path, extract_content, include_thumbnails) {
             files.push(meta);
@@ -303,7 +313,7 @@ where
         }
     }
     if is_cancelled() {
-        return Err(CANCELLED_MESSAGE.to_string());
+        return Err(TidyError::Cancelled);
     }
 
     if let Some(report) = &progress {
@@ -311,7 +321,7 @@ where
     }
     mark_duplicates(&mut files);
     if is_cancelled() {
-        return Err(CANCELLED_MESSAGE.to_string());
+        return Err(TidyError::Cancelled);
     }
 
     if let Some(report) = &progress {
@@ -328,15 +338,19 @@ pub fn scan_directory(
     options: ScanOptions,
 ) -> Result<Vec<FileMeta>, String> {
     reset_cancel();
-    scan_files_with_progress(&path, options, Some(|progress: u32, stage: &str| {
-        let _ = app.emit(
-            "tidylocal://scan-progress",
-            ScanProgressEvent {
-                progress,
-                stage: stage.to_string(),
-            },
-        );
-    }))
+    Ok(scan_files_with_progress(
+        &path,
+        options,
+        Some(|progress: u32, stage: &str| {
+            let _ = app.emit(
+                "tidylocal://scan-progress",
+                ScanProgressEvent {
+                    progress,
+                    stage: stage.to_string(),
+                },
+            );
+        }),
+    )?)
 }
 
 #[cfg(test)]
