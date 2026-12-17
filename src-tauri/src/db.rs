@@ -20,7 +20,7 @@ use tauri::Manager;
 use crate::models::HistoryRecord;
 
 /// Must match `identifier` in tauri.conf.json so CLI/MCP and GUI share one DB.
-const APP_IDENTIFIER: &str = "com.tidylocal.app";
+const APP_IDENTIFIER: &str = "io.github.netkuku2.tidylocal";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS batches (

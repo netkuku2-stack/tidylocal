@@ -6,7 +6,7 @@
 
 use std::env;
 
-const KEYCHAIN_SERVICE: &str = "com.tidylocal.app";
+const KEYCHAIN_SERVICE: &str = "io.github.netkuku2.tidylocal";
 const KEYCHAIN_ACCOUNT: &str = "cloud-api-key";
 /// Headless override for MCP/CLI usage.
 const ENV_VAR: &str = "TIDYLOCAL_CLOUD_API_KEY";
