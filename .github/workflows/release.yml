@@ -61,6 +61,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          version="${version%%-*}"
           node - "$version" <<'NODE'
           const fs = require("fs");
           const tagVersion = process.argv[2];
@@ -135,6 +136,17 @@ jobs:
 
       # This leg only creates/updates a DRAFT release. Publication is owned
       # exclusively by the verify job below.
+      - name: Derive release metadata from tag
+        id: release_meta
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          version="${version%%-*}"
+          prerelease=false
+          case "$GITHUB_REF_NAME" in *-*) prerelease=true ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
       - name: Build and attach assets to draft release
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
@@ -146,7 +158,7 @@ jobs:
             Local-first AI file organizer. See CHANGELOG.md for this version.
             Asset checksums are published as SHA256SUMS.txt and verified by CI.
           releaseDraft: true
-          prerelease: false
+          prerelease: ${{ steps.release_meta.outputs.prerelease }}
 
       # INTENTIONALLY DISABLED — installer signing is out of scope for this cycle.
       # The Windows installer is unsigned and SmartScreen will show a warning;
@@ -179,6 +191,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          version="${version%%-*}"
           assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
           installers=(
             "TidyLocal_${version}_x64-setup.exe"
@@ -203,6 +216,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          version="${version%%-*}"
           mkdir -p release-assets
           gh release download "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
@@ -219,6 +233,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          version="${version%%-*}"
           assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
           expected=(
             "TidyLocal_${version}_x64-setup.exe"
@@ -244,6 +259,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          version="${version%%-*}"
           awk -v heading="## [$version]" '
             index($0, heading) == 1 { found = 1; next }
             found && /^## \[/ { exit }
@@ -258,8 +274,10 @@ jobs:
       - name: Publish verified release
         shell: bash
         run: |
+          prerelease=false
+          case "$GITHUB_REF_NAME" in *-*) prerelease=true ;; esac
           gh release edit "$GITHUB_REF_NAME" \
             --draft=false \
-            --prerelease=false \
+            --prerelease="$prerelease" \
             --title "TidyLocal $GITHUB_REF_NAME" \
             --notes-file RELEASE_NOTES.md
