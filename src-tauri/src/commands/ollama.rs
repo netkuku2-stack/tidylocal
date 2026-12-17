@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::TidyError;
 use crate::models::OllamaSnapshot;
 
 #[derive(Debug, Deserialize)]
@@ -116,14 +117,16 @@ pub async fn generate(
     model: &str,
     prompt: &str,
     images: Vec<String>,
-) -> Result<String, String> {
+) -> Result<String, TidyError> {
     if !valid_endpoint(endpoint) {
-        return Err("Ollama endpoint must be an http:// or https:// URL".to_string());
+        return Err(TidyError::Ai(
+            "Ollama endpoint must be an http:// or https:// URL".to_string(),
+        ));
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(180))
         .build()
-        .map_err(|error| format!("Could not build HTTP client: {error}"))?;
+        .map_err(|error| TidyError::Ai(format!("Could not build HTTP client: {error}")))?;
 
     let url = format!("{}/api/generate", base_url(endpoint));
     let response = client
@@ -133,23 +136,27 @@ pub async fn generate(
             prompt,
             stream: false,
             format: "json",
-            images: if images.is_empty() { None } else { Some(images) },
+            images: if images.is_empty() {
+                None
+            } else {
+                Some(images)
+            },
         })
         .send()
         .await
-        .map_err(|error| format!("Ollama generation failed: {error}"))?;
+        .map_err(|error| TidyError::Ai(format!("Ollama generation failed: {error}")))?;
 
     if !response.status().is_success() {
-        return Err(format!(
+        return Err(TidyError::Ai(format!(
             "Ollama returned HTTP {}: {}",
             response.status(),
             response.text().await.unwrap_or_default()
-        ));
+        )));
     }
 
     let parsed = response
         .json::<GenerateResponse>()
         .await
-        .map_err(|error| format!("Could not parse Ollama response: {error}"))?;
+        .map_err(|error| TidyError::Ai(format!("Could not parse Ollama response: {error}")))?;
     Ok(parsed.response)
 }
