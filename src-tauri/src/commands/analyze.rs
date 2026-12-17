@@ -12,11 +12,15 @@ use serde_json::{json, Value};
 
 use crate::{
     commands::ollama::generate,
+    error::TidyError,
     models::{AnalysisOptions, AnalysisRule, FileMeta, Suggestion},
     rules, secrets, util,
 };
 
-pub(crate) fn validate_http_endpoint(endpoint: &str, allow_remote_http: bool) -> Result<(), String> {
+pub(crate) fn validate_http_endpoint(
+    endpoint: &str,
+    allow_remote_http: bool,
+) -> Result<(), TidyError> {
     let trimmed = endpoint.trim();
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         if !allow_remote_http && trimmed.starts_with("http://") {
@@ -30,19 +34,23 @@ pub(crate) fn validate_http_endpoint(endpoint: &str, allow_remote_http: bool) ->
             } else {
                 authority.split(':').next().unwrap_or("").to_string()
             };
-            let is_loopback = host.eq_ignore_ascii_case("localhost")
-                || host == "127.0.0.1"
-                || host == "::1";
+            let is_loopback =
+                host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
             if !is_loopback {
-                return Err("Endpoint must use https:// (http:// is only allowed for localhost)".to_string());
+                return Err(TidyError::Ai(
+                    "Endpoint must use https:// (http:// is only allowed for localhost)"
+                        .to_string(),
+                ));
             }
         }
         return Ok(());
     }
-    Err("Endpoint must be an http:// or https:// URL".to_string())
+    Err(TidyError::Ai(
+        "Endpoint must be an http:// or https:// URL".to_string(),
+    ))
 }
 
-pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), String> {
+pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), TidyError> {
     validate_http_endpoint(endpoint, false)
 }
 
@@ -55,7 +63,7 @@ pub async fn analyze_files(
     // not leak into later operations (e.g. Watch Mode).
     if crate::commands::scan::is_cancelled() {
         crate::commands::scan::reset_cancel();
-        return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+        return Err(TidyError::Cancelled.into());
     }
     let mut suggestions = match options.mode.as_str() {
         "ollama" => analyze_ollama(&files, &options).await?,
@@ -64,7 +72,7 @@ pub async fn analyze_files(
     };
     if crate::commands::scan::is_cancelled() {
         crate::commands::scan::reset_cancel();
-        return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+        return Err(TidyError::Cancelled.into());
     }
     if options.rename_in_place {
         apply_rename_in_place(&mut suggestions, true);
@@ -200,23 +208,35 @@ fn source_stem_is_code_like(stem: &str) -> bool {
     let lower = stem.trim().to_lowercase();
     if matches!(
         lower.as_str(),
-        "file" | "document" | "image" | "photo" | "pic" | "scan" | "untitled" | "download"
-            | "new file" | "temp" | "tmp" | "screenshot"
+        "file"
+            | "document"
+            | "image"
+            | "photo"
+            | "pic"
+            | "scan"
+            | "untitled"
+            | "download"
+            | "new file"
+            | "temp"
+            | "tmp"
+            | "screenshot"
     ) {
         return true;
     }
     if stem.contains('_') || stem.contains('(') || stem.contains(')') || has_digit_run(stem) {
         return true;
     }
-    ["file", "document", "image", "photo", "pic", "scan", "download"]
-        .iter()
-        .any(|prefix| {
-            lower.strip_prefix(prefix).is_some_and(|rest| {
-                rest.chars()
-                    .next()
-                    .is_some_and(|character| character.is_ascii_digit())
-            })
+    [
+        "file", "document", "image", "photo", "pic", "scan", "download",
+    ]
+    .iter()
+    .any(|prefix| {
+        lower.strip_prefix(prefix).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_some_and(|character| character.is_ascii_digit())
         })
+    })
 }
 
 /// True when an AI-proposed name is just the original (or the original stem
@@ -242,7 +262,9 @@ fn is_echo_or_generic_name(source_name: &str, candidate_name: &str) -> bool {
     matches!(
         lower_candidate.as_str(),
         "untitled" | "file" | "document" | "image" | "photo" | "scan" | "download" | "new file"
-    ) || candidate_key.chars().all(|character| character.is_ascii_digit())
+    ) || candidate_key
+        .chars()
+        .all(|character| character.is_ascii_digit())
 }
 
 /// Readable Title Case fallback when an AI name is an echo and the rules
@@ -371,11 +393,11 @@ fn parse_suggestions(raw: &str, baseline: &[Suggestion]) -> Vec<Suggestion> {
 async fn analyze_ollama(
     files: &[FileMeta],
     options: &AnalysisOptions,
-) -> Result<Vec<Suggestion>, String> {
+) -> Result<Vec<Suggestion>, TidyError> {
     validate_http_endpoint(&options.ollama_endpoint, true)?;
     let mut result = rules::analyze(files, &options.custom_rules);
     if crate::commands::scan::is_cancelled() {
-        return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+        return Err(TidyError::Cancelled);
     }
 
     let text_files: Vec<FileMeta> = files
@@ -394,10 +416,8 @@ async fn analyze_ollama(
         .await
         {
             Ok(raw) => {
-                let parsed = parse_suggestions(
-                    &raw,
-                    &rules::analyze(&text_files, &options.custom_rules),
-                );
+                let parsed =
+                    parse_suggestions(&raw, &rules::analyze(&text_files, &options.custom_rules));
                 for suggestion in parsed {
                     if let Some(slot) = result.iter_mut().find(|item| item.id == suggestion.id) {
                         *slot = suggestion;
@@ -411,7 +431,7 @@ async fn analyze_ollama(
     // Vision models get one request per image with an actual thumbnail.
     for file in files.iter().filter(|file| file.thumbnail_base64.is_some()) {
         if crate::commands::scan::is_cancelled() {
-            return Err(crate::commands::scan::CANCELLED_MESSAGE.to_string());
+            return Err(TidyError::Cancelled);
         }
         let payload = json!({
             "id": file.id,
@@ -444,7 +464,8 @@ async fn analyze_ollama(
         .await
         {
             Ok(raw) => {
-                let parsed = parse_suggestions(&raw, &rules::analyze(&single, &options.custom_rules));
+                let parsed =
+                    parse_suggestions(&raw, &rules::analyze(&single, &options.custom_rules));
                 for suggestion in parsed {
                     if let Some(slot) = result.iter_mut().find(|item| item.id == suggestion.id) {
                         *slot = suggestion;
@@ -461,10 +482,11 @@ async fn analyze_ollama(
 async fn analyze_cloud(
     files: &[FileMeta],
     options: &AnalysisOptions,
-) -> Result<Vec<Suggestion>, String> {
+) -> Result<Vec<Suggestion>, TidyError> {
     validate_cloud_endpoint(&options.cloud_endpoint)?;
-    let api_key = secrets::resolve_cloud_api_key()?
-        .ok_or_else(|| "Cloud API key is not configured. Save a key in Settings first.".to_string())?;
+    let api_key = secrets::resolve_cloud_api_key()?.ok_or_else(|| {
+        TidyError::Ai("Cloud API key is not configured. Save a key in Settings first.".to_string())
+    })?;
 
     let endpoint = options.cloud_endpoint.trim();
     let url = if endpoint.ends_with("/chat/completions") {
@@ -489,7 +511,7 @@ async fn analyze_cloud(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(180))
         .build()
-        .map_err(|error| format!("Could not build HTTP client: {error}"))?;
+        .map_err(|error| TidyError::Ai(format!("Could not build HTTP client: {error}")))?;
 
     let response = client
         .post(url)
@@ -497,20 +519,20 @@ async fn analyze_cloud(
         .json(&body)
         .send()
         .await
-        .map_err(|error| format!("Cloud request failed: {error}"))?;
+        .map_err(|error| TidyError::Ai(format!("Cloud request failed: {error}")))?;
 
     if !response.status().is_success() {
-        return Err(format!(
+        return Err(TidyError::Ai(format!(
             "Cloud API returned HTTP {}: {}",
             response.status(),
             response.text().await.unwrap_or_default()
-        ));
+        )));
     }
 
     let payload: Value = response
         .json()
         .await
-        .map_err(|error| format!("Could not parse cloud response: {error}"))?;
+        .map_err(|error| TidyError::Ai(format!("Could not parse cloud response: {error}")))?;
     let content = payload
         .get("choices")
         .and_then(|value| value.get(0))
@@ -693,9 +715,13 @@ mod tests {
     fn rename_in_place_clears_every_target_folder() {
         let files = [file("f1", "invoice.pdf"), file("f2", "archive.zip")];
         let mut suggestions = rules::analyze(&files, &[]);
-        assert!(suggestions.iter().all(|item| !item.target_folder.is_empty()));
+        assert!(suggestions
+            .iter()
+            .all(|item| !item.target_folder.is_empty()));
         apply_rename_in_place(&mut suggestions, false);
-        assert!(suggestions.iter().all(|item| !item.target_folder.is_empty()));
+        assert!(suggestions
+            .iter()
+            .all(|item| !item.target_folder.is_empty()));
         apply_rename_in_place(&mut suggestions, true);
         assert!(suggestions.iter().all(|item| item.target_folder.is_empty()));
     }
