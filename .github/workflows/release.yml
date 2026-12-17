@@ -1,5 +1,16 @@
 name: Release
 
+# Diagnosis of the red v0.2.0 run (run 49756524410, attempt 1):
+# The failing matrix leg was "Build macos-latest" (job 153282246575). It received
+# no runner (runner_id 0, zero executed steps) and sat queued for ~15 minutes before
+# ending with conclusion "cancelled"; the Windows and Ubuntu legs both succeeded in
+# attempt 1, and attempt 2 was green on all three platforms. This was a stalled /
+# cancelled macOS runner, not a bundling error. The real defect was that a partial
+# release could still be published. This workflow now:
+#   1. puts a hard timeout on every leg, so a stalled runner fails instead of hanging;
+#   2. never publishes from the build matrix — every leg only fills a DRAFT release;
+#   3. runs a single verify job that asserts the exact expected asset set and names
+#      every missing asset before it flips the draft to a published release.
 on:
   push:
     tags:
@@ -8,10 +19,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test:
     name: Test gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -41,6 +57,31 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Verify tag matches every version manifest
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node - "$version" <<'NODE'
+          const fs = require("fs");
+          const tagVersion = process.argv[2];
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+          const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+          // A null tauri.conf.json version means "inherit Cargo.toml" (single source).
+          const tauri = conf.version ?? null;
+          const cargo = fs
+            .readFileSync("src-tauri/Cargo.toml", "utf8")
+            .match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+          const problems = [];
+          if (pkg !== tagVersion) problems.push(`package.json=${pkg}`);
+          if (tauri !== null && tauri !== tagVersion) problems.push(`tauri.conf.json=${tauri}`);
+          if (cargo !== tagVersion) problems.push(`Cargo.toml=${cargo}`);
+          if (problems.length > 0) {
+            console.error(`Tag v${tagVersion} does not match: ${problems.join(", ")}`);
+            process.exit(1);
+          }
+          console.log(`Version manifests agree on ${tagVersion}`);
+          NODE
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -50,16 +91,19 @@ jobs:
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 
-  release:
+  build:
     name: Build ${{ matrix.platform }}
     needs: test
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
         platform: [windows-latest, macos-latest, ubuntu-latest]
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
       - name: Checkout repository
@@ -89,7 +133,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Build and attach release assets
+      # This leg only creates/updates a DRAFT release. Publication is owned
+      # exclusively by the verify job below.
+      - name: Build and attach assets to draft release
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -97,12 +143,129 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "TidyLocal ${{ github.ref_name }}"
           releaseBody: |
-            Local-first AI file organizer.
-
-            Windows: .exe (NSIS) and .msi
-            macOS: .dmg
-            Linux: .AppImage and .deb
-
-            Review the draft release notes before publishing.
+            Local-first AI file organizer. See CHANGELOG.md for this version.
+            Asset checksums are published as SHA256SUMS.txt and verified by CI.
           releaseDraft: true
           prerelease: false
+
+      # INTENTIONALLY DISABLED — installer signing is out of scope for this cycle.
+      # The Windows installer is unsigned and SmartScreen will show a warning;
+      # README.md documents the "More info -> Run anyway" path and SHA256SUMS
+      # verification. For a signed installer, TidyLocal is MIT-licensed and can
+      # use SignPath Foundation (free for OSI-licensed open-source projects):
+      # https://signpath.org/ . Enable a SignPath step here once the maintainer
+      # has enrolled the project and provided SIGN_PATH_* secrets. Do NOT add an
+      # unsigned or self-signed certificate: that would not stop SmartScreen.
+      - name: Sign Windows installer (DISABLED — SignPath Foundation)
+        if: false
+        shell: bash
+        run: |
+          echo "Signing is disabled. See README.md Install section and RELEASE_BLOCKERS.md."
+
+  verify:
+    name: Verify and publish release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Assert expected installers are present in the draft
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          installers=(
+            "TidyLocal_${version}_x64-setup.exe"
+            "TidyLocal_${version}_x64_en-US.msi"
+            "TidyLocal_${version}_aarch64.dmg"
+            "TidyLocal_${version}_amd64.AppImage"
+            "TidyLocal_${version}_amd64.deb"
+          )
+          missing=0
+          for name in "${installers[@]}"; do
+            if ! grep -Fxq "$name" <<< "$assets"; then
+              echo "MISSING REQUIRED ASSET: $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Release ${GITHUB_REF_NAME} is incomplete; refusing to publish."
+            exit 1
+          fi
+
+      - name: Download installers and publish SHA256SUMS.txt
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p release-assets
+          gh release download "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir release-assets \
+            --pattern "TidyLocal_${version}_*"
+          (
+            cd release-assets
+            sha256sum TidyLocal_"${version}"_* > ../SHA256SUMS.txt
+          )
+          cat SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
+
+      - name: Assert exact expected asset set before publishing
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          expected=(
+            "TidyLocal_${version}_x64-setup.exe"
+            "TidyLocal_${version}_x64_en-US.msi"
+            "TidyLocal_${version}_aarch64.dmg"
+            "TidyLocal_${version}_amd64.AppImage"
+            "TidyLocal_${version}_amd64.deb"
+            "SHA256SUMS.txt"
+            "latest.json"
+          )
+          missing=0
+          for name in "${expected[@]}"; do
+            if ! grep -Fxq "$name" <<< "$assets"; then
+              echo "MISSING REQUIRED ASSET: $name"
+              if [ "$name" = "latest.json" ]; then
+                echo "latest.json is generated by tauri-action only when the Tauri"
+                echo "updater is configured. Configure plugins.updater.pubkey and"
+                echo "the TAURI_SIGNING_PRIVATE_KEY secret (maintainer action) to unblock."
+              fi
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Release ${GITHUB_REF_NAME} asset set is not exact; refusing to publish."
+            exit 1
+          fi
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > RELEASE_NOTES.md
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "No CHANGELOG.md section found for $version"
+            exit 1
+          fi
+          cat RELEASE_NOTES.md
+
+      - name: Publish verified release
+        shell: bash
+        run: |
+          gh release edit "$GITHUB_REF_NAME" \
+            --draft=false \
+            --prerelease=false \
+            --title "TidyLocal $GITHUB_REF_NAME" \
+            --notes-file RELEASE_NOTES.md
