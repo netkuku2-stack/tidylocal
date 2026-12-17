@@ -234,7 +234,7 @@ pub fn analyze(files: &[FileMeta], custom_rules: &[AnalysisRule]) -> Vec<Suggest
                     Ok(components) if !components.is_empty() => Some((rule, components.join("/"))),
                     Ok(_) => None,
                     Err(error) => {
-                        log::warn!("Ignoring custom rule '{}': {error}", rule.name);
+                        tracing::warn!("Ignoring custom rule '{}': {error}", rule.name);
                         None
                     }
                 }

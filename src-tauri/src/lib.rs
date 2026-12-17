@@ -38,8 +38,24 @@ use commands::{
 };
 use watch::WatchState;
 
+/// Installs the global `tracing` subscriber. Severity comes from `RUST_LOG`
+/// (standard env-filter syntax, default `info`). Output goes to stderr so the
+/// `--mcp` JSON-RPC stream on stdout stays clean. Safe to call more than once;
+/// later calls are no-ops.
+pub fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_tracing();
+    tracing::info!("TidyLocal starting");
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -104,15 +120,17 @@ pub fn run() {
                 if let Ok(database) = db::database_path(&boot_handle) {
                     match db::reconcile_pending_batches(&database) {
                         Ok(0) => {}
-                        Ok(count) => log::info!("Reconciled {count} pending move(s) after restart"),
-                        Err(error) => log::warn!("Could not reconcile pending moves: {error}"),
+                        Ok(count) => {
+                            tracing::info!("Reconciled {count} pending move(s) after restart")
+                        }
+                        Err(error) => tracing::warn!("Could not reconcile pending moves: {error}"),
                     }
                 }
                 if let Ok(settings) = load_settings(boot_handle.clone()) {
                     let has_folders = settings.watched_folders.iter().any(|folder| folder.enabled);
                     if settings.auto_start_watch && has_folders {
                         if let Err(error) = start_watch(boot_handle, settings) {
-                            log::warn!("Could not resume watch mode: {error}");
+                            tracing::warn!("Could not resume watch mode: {error}");
                         }
                     }
                 }
@@ -129,6 +147,6 @@ pub fn run() {
         })
         .run(tauri::generate_context!());
     if let Err(error) = result {
-        eprintln!("TidyLocal could not start: {error}");
+        tracing::error!("TidyLocal could not start: {error}");
     }
 }

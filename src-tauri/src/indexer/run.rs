@@ -397,5 +397,16 @@ pub(crate) async fn index_directory(
     }
 
     report.took_ms = started.elapsed().as_millis() as u64;
+    tracing::info!(
+        indexed = report.indexed,
+        updated = report.updated,
+        unchanged = report.unchanged,
+        embedded = report.embedded,
+        took_ms = report.took_ms,
+        "Indexing run complete"
+    );
+    if let Some(error) = &report.embedding_error {
+        tracing::warn!(error = %error, "Embedding backfill stopped early");
+    }
     Ok(report)
 }

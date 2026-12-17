@@ -311,13 +311,14 @@ pub async fn handle_request(request: Value) -> Option<Value> {
 /// Newline-delimited JSON-RPC over stdin/stdout, as used by Claude Desktop and
 /// Cursor. All log output stays on stderr so the protocol stream stays clean.
 pub fn run_stdio() {
+    crate::init_tracing();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("TidyLocal MCP: could not start runtime: {error}");
+            tracing::error!("TidyLocal MCP: could not start runtime: {error}");
             return;
         }
     };

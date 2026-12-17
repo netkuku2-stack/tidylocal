@@ -252,7 +252,7 @@ pub fn apply_changes_with(
         ) {
             Ok(destination) => destination,
             Err(error) => {
-                log::warn!("Skipping {}: {error}", change.original_path);
+                tracing::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
                 outcomes.push(outcome("skipped", None, Some(error.to_string())));
                 continue;
@@ -262,7 +262,7 @@ pub fn apply_changes_with(
             match util::resolve_existing_within_root(&canonical_root, &source_input) {
                 Ok(source) => source,
                 Err(error) => {
-                    log::warn!("Skipping {}: {error}", change.original_path);
+                    tracing::warn!("Skipping {}: {error}", change.original_path);
                     skipped += 1;
                     outcomes.push(outcome("skipped", None, Some(error.to_string())));
                     continue;
@@ -288,7 +288,7 @@ pub fn apply_changes_with(
         let created_folders = match create_dirs_tracking(&directory) {
             Ok(folders) => folders,
             Err(error) => {
-                log::warn!("Skipping {}: {error}", change.original_path);
+                tracing::warn!("Skipping {}: {error}", change.original_path);
                 skipped += 1;
                 outcomes.push(outcome("skipped", None, Some(error.to_string())));
                 continue;
@@ -390,7 +390,7 @@ pub fn apply_changes_with(
                         "applied",
                         &item.created_folders,
                     ) {
-                        log::error!(
+                        tracing::error!(
                             "Moved {} but could not update journal: {error}",
                             item.original_path
                         );
@@ -398,7 +398,7 @@ pub fn apply_changes_with(
                 }
             }
             Err(error) => {
-                log::warn!("Skipping {}: {error}", item.source.display());
+                tracing::warn!("Skipping {}: {error}", item.source.display());
                 failed += 1;
                 outcomes.push(ApplyOutcome {
                     original_path: item.client_path.clone(),
@@ -739,7 +739,7 @@ pub fn move_duplicates_to_trash(root: String, paths: Vec<String>) -> Result<Tras
         let safe_candidate = match util::resolve_existing_within_root(&canonical_root, &candidate) {
             Ok(candidate) => candidate,
             Err(error) => {
-                log::warn!("Skipping trash request {}: {error}", candidate.display());
+                tracing::warn!("Skipping trash request {}: {error}", candidate.display());
                 skipped += 1;
                 continue;
             }
@@ -747,7 +747,7 @@ pub fn move_duplicates_to_trash(root: String, paths: Vec<String>) -> Result<Tras
         match trash::delete(&safe_candidate) {
             Ok(()) => moved += 1,
             Err(error) => {
-                log::warn!(
+                tracing::warn!(
                     "Could not move {} to trash: {error}",
                     safe_candidate.display()
                 );

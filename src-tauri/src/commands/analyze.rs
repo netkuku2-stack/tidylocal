@@ -424,7 +424,7 @@ async fn analyze_ollama(
                     }
                 }
             }
-            Err(error) => log::warn!("Ollama text analysis failed, using rules: {error}"),
+            Err(error) => tracing::warn!("Ollama text analysis failed, using rules: {error}"),
         }
     }
 
@@ -472,7 +472,7 @@ async fn analyze_ollama(
                     }
                 }
             }
-            Err(error) => log::warn!("Ollama vision analysis failed, using rules: {error}"),
+            Err(error) => tracing::warn!("Ollama vision analysis failed, using rules: {error}"),
         }
     }
 

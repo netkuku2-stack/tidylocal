@@ -64,7 +64,7 @@ pub fn toggle_watch(app: &AppHandle) {
         let _ = stop_watch(app.clone());
     } else if let Ok(settings) = load_settings(app.clone()) {
         if let Err(error) = start_watch(app.clone(), settings) {
-            log::warn!("Tray could not start watch mode: {error}");
+            tracing::warn!("Tray could not start watch mode: {error}");
         }
     }
 }

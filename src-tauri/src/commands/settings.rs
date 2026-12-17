@@ -55,9 +55,11 @@ pub fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
             if !legacy_key.is_empty() {
                 match secrets::store_cloud_api_key(&legacy_key) {
                     Ok(()) => {
-                        log::info!("Migrated legacy cloud API key from SQLite to the OS keychain")
+                        tracing::info!(
+                            "Migrated legacy cloud API key from SQLite to the OS keychain"
+                        )
                     }
-                    Err(error) => log::warn!("Could not migrate legacy cloud API key: {error}"),
+                    Err(error) => tracing::warn!("Could not migrate legacy cloud API key: {error}"),
                 }
             }
             needs_rewrite = true;
