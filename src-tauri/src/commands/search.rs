@@ -7,6 +7,7 @@ use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{
+    error::TidyError,
     indexer,
     models::{IndexReport, SearchResponse},
 };
@@ -98,7 +99,11 @@ pub async fn index_folder(
 ) -> Result<IndexReport, String> {
     let root_path = PathBuf::from(root.trim());
     if !root_path.is_dir() {
-        return Err(format!("Not a directory: {}", root_path.display()));
+        return Err(TidyError::other(
+            "search",
+            format!("Not a directory: {}", root_path.display()),
+        )
+        .into());
     }
     let db_path = crate::db::database_path(&app)?;
     let embed = non_empty(embed_model).map(|model| {
@@ -116,21 +121,27 @@ pub async fn index_folder(
 pub fn open_indexed_file(app: AppHandle, path: String) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("No file path provided".to_string());
+        return Err(TidyError::other("search", "No file path provided").into());
     }
     let db_path = crate::db::database_path(&app)?;
     if !indexer::is_indexed(&db_path, trimmed)? {
-        return Err("Refusing to open a path that is not in the local search index".to_string());
+        return Err(TidyError::other(
+            "search",
+            "Refusing to open a path that is not in the local search index",
+        )
+        .into());
     }
     let target = Path::new(trimmed);
     // Reject symlinks and non-regular files: the OS opener must never follow a
     // link that replaced an indexed file after indexing.
     if !indexer::is_regular_file(target) {
-        return Err(format!(
-            "File no longer exists or is not a regular file: {trimmed}"
-        ));
+        return Err(TidyError::other(
+            "search",
+            format!("File no longer exists or is not a regular file: {trimmed}"),
+        )
+        .into());
     }
     app.opener()
         .open_path(trimmed.to_string(), None::<&str>)
-        .map_err(|error| format!("Could not open file: {error}"))
+        .map_err(|error| TidyError::other("search", format!("Could not open file: {error}")).into())
 }
