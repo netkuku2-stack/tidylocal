@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     commands::{analyze::analyze_files, files::apply_changes, scan::describe_file},
+    error::TidyError,
     models::{AppSettingsSnapshot, ApplyChange, WatchEvent, WatchStatus, WatchedFolder},
 };
 
@@ -38,7 +39,13 @@ static WATCH_SESSIONS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
 /// long, covering the 2s debounce plus delayed OS notifications.
 const RECENT_MOVE_TTL: Duration = Duration::from_secs(10);
 const TEMP_EXTENSIONS: &[&str] = &[
-    "crdownload", "part", "partial", "tmp", "temp", "download", "!ut",
+    "crdownload",
+    "part",
+    "partial",
+    "tmp",
+    "temp",
+    "download",
+    "!ut",
 ];
 /// Top-level folders TidyLocal sorts into. Even if an OS reports events from
 /// inside them, files there are never treated as new downloads.
@@ -217,7 +224,9 @@ fn is_temp_file(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower.starts_with('.')
         || lower.starts_with("~$")
-        || TEMP_EXTENSIONS.iter().any(|extension| lower.ends_with(&format!(".{extension}")))
+        || TEMP_EXTENSIONS
+            .iter()
+            .any(|extension| lower.ends_with(&format!(".{extension}")))
 }
 
 fn emit_event(
@@ -280,7 +289,14 @@ async fn process_detected(
     // Vision thumbnails are intentionally skipped in watch mode: background
     // work should stay cheap, even when a vision model is selected.
     let Some(meta) = describe_file(path, true, false) else {
-        emit_event(app, "skipped", &folder, &name, "File could not be read", None);
+        emit_event(
+            app,
+            "skipped",
+            &folder,
+            &name,
+            "File could not be read",
+            None,
+        );
         return;
     };
 
@@ -301,7 +317,14 @@ async fn process_detected(
     };
 
     let Some(suggestion) = suggestions.into_iter().next() else {
-        emit_event(app, "skipped", &folder, &name, "No suggestion produced", None);
+        emit_event(
+            app,
+            "skipped",
+            &folder,
+            &name,
+            "No suggestion produced",
+            None,
+        );
         return;
     };
 
@@ -369,7 +392,7 @@ async fn process_detected(
     }
 }
 
-fn stop_inner(app: &AppHandle) -> Result<(), String> {
+fn stop_inner(app: &AppHandle) -> Result<(), TidyError> {
     let state = app.state::<WatchState>();
     state.generation.fetch_add(1, Ordering::SeqCst);
     state.running.store(false, Ordering::SeqCst);
@@ -378,7 +401,7 @@ fn stop_inner(app: &AppHandle) -> Result<(), String> {
     *state
         .watcher
         .lock()
-        .map_err(|_| "Watcher lock is poisoned".to_string())? = None;
+        .map_err(|_| TidyError::other("watch", "Watcher lock is poisoned"))? = None;
     Ok(())
 }
 
@@ -392,7 +415,9 @@ pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<Watc
         .collect();
 
     if folders.is_empty() {
-        return Err("Enable at least one folder that still exists".to_string());
+        return Err(
+            TidyError::other("watch", "Enable at least one folder that still exists").into(),
+        );
     }
 
     stop_inner(&app)?;
@@ -435,20 +460,22 @@ pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<Watc
             }
         }
     })
-    .map_err(|error| format!("Could not start file watcher: {error}"))?;
+    .map_err(|error| TidyError::other("watch", format!("Could not start file watcher: {error}")))?;
 
     // Watch mode only reacts to new files arriving at the top level of each
     // watched folder. Sorted output subfolders must never feed back in.
     for folder in &folders {
         watcher
             .watch(Path::new(&folder.path), RecursiveMode::NonRecursive)
-            .map_err(|error| format!("Could not watch {}: {error}", folder.path))?;
+            .map_err(|error| {
+                TidyError::other("watch", format!("Could not watch {}: {error}", folder.path))
+            })?;
     }
 
     *state
         .watcher
         .lock()
-        .map_err(|_| "Watcher lock is poisoned".to_string())? = Some(watcher);
+        .map_err(|_| TidyError::other("watch", "Watcher lock is poisoned"))? = Some(watcher);
     state.running.store(true, Ordering::SeqCst);
 
     let task_app = app.clone();
@@ -553,7 +580,11 @@ mod tests {
     #[test]
     fn consecutive_watch_moves_group_into_one_session_within_five_minutes() {
         let base = Instant::now();
-        assert!(should_reuse_watch_session(base, base + Duration::from_secs(60), true));
+        assert!(should_reuse_watch_session(
+            base,
+            base + Duration::from_secs(60),
+            true
+        ));
         assert!(should_reuse_watch_session(
             base,
             base + Duration::from_secs(299),
@@ -583,7 +614,10 @@ mod tests {
             &root.join("Documents").join("moved.pdf"),
             &roots
         ));
-        assert!(!is_top_level_watch_path(&root.join("Documents").join("2026").join("x.pdf"), &roots));
+        assert!(!is_top_level_watch_path(
+            &root.join("Documents").join("2026").join("x.pdf"),
+            &roots
+        ));
         assert!(!is_top_level_watch_path(&root, &roots));
         assert!(!is_top_level_watch_path(&root.join(".hidden.pdf"), &roots));
         assert!(!is_top_level_watch_path(&root.join("new.pdf"), &[]));
