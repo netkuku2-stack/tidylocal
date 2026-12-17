@@ -23,7 +23,18 @@ use crate::models::HistoryRecord;
 /// Must match `identifier` in tauri.conf.json so CLI/MCP and GUI share one DB.
 const APP_IDENTIFIER: &str = "io.github.netkuku2.tidylocal";
 
-const SCHEMA: &str = "
+/// Monotonically increasing schema version, stamped via `PRAGMA user_version`.
+///
+/// - 1: `m1_init` — batches / moves / settings journal tables (v0.1.0).
+/// - 2: `m2_moves_status` — per-move status column for crash reconciliation (v0.2.0).
+/// - 3: `m3_search_index` — local search index tables + FTS5 (v0.2.0).
+const LATEST_SCHEMA_VERSION: i64 = 3;
+
+/// v0.1.0 base journal: batches, moves and settings.
+fn m1_init(connection: &Connection) -> Result<(), TidyError> {
+    connection
+        .execute_batch(
+            "
 CREATE TABLE IF NOT EXISTS batches (
   id            TEXT PRIMARY KEY,
   created_at    TEXT NOT NULL,
@@ -49,7 +60,102 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-";
+",
+        )
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not initialise history database: {error}"),
+            )
+        })
+}
+
+/// v0.2.0: per-move status so a crash can leave honest `pending` rows behind.
+/// Databases created before this migration have no `status` column.
+fn m2_moves_status(connection: &Connection) -> Result<(), TidyError> {
+    let mut statement = connection
+        .prepare("PRAGMA table_info(moves)")
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not inspect moves table: {error}"),
+            )
+        })?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not inspect moves table: {error}"),
+            )
+        })?;
+    let mut has_status = false;
+    for column in columns {
+        if column.map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not inspect moves table: {error}"),
+            )
+        })? == "status"
+        {
+            has_status = true;
+        }
+    }
+    drop(statement);
+    if !has_status {
+        connection
+            .execute_batch("ALTER TABLE moves ADD COLUMN status TEXT NOT NULL DEFAULT 'applied'")
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not migrate moves table: {error}"),
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// v0.2.0: search index tables (`indexed_files` + FTS5 `files_fts`) in the
+/// same local SQLite file. `indexer::ensure_schema` is idempotent.
+fn m3_search_index(connection: &Connection) -> Result<(), TidyError> {
+    crate::indexer::ensure_schema(connection)
+}
+
+/// Bring any database — brand new, v0.1.0 or v0.2.x — up to
+/// `LATEST_SCHEMA_VERSION`, then stamp the version. Every step is idempotent,
+/// so databases created before `user_version` was tracked migrate safely from
+/// version 0 without touching data that is already in its final shape.
+fn migrate(connection: &Connection) -> Result<(), TidyError> {
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|error| {
+            TidyError::other(
+                "database",
+                format!("Could not read schema version: {error}"),
+            )
+        })?;
+
+    if version < 1 {
+        m1_init(connection)?;
+    }
+    if version < 2 {
+        m2_moves_status(connection)?;
+    }
+    if version < 3 {
+        m3_search_index(connection)?;
+    }
+    if version < LATEST_SCHEMA_VERSION {
+        connection
+            .pragma_update(None, "user_version", LATEST_SCHEMA_VERSION)
+            .map_err(|error| {
+                TidyError::other(
+                    "database",
+                    format!("Could not stamp schema version: {error}"),
+                )
+            })?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct RecordedMove {
@@ -122,59 +228,10 @@ pub fn database_path_standalone() -> Result<PathBuf, crate::error::TidyError> {
     Ok(directory.join("tidylocal_history.db"))
 }
 
-fn ensure_schema(connection: &Connection) -> Result<(), crate::error::TidyError> {
-    connection.execute_batch(SCHEMA).map_err(|error| {
-        TidyError::other(
-            "database",
-            format!("Could not initialise history database: {error}"),
-        )
-    })?;
-
-    // Migration for databases created by v0.1.0 (moves had no status column).
-    let mut statement = connection
-        .prepare("PRAGMA table_info(moves)")
-        .map_err(|error| {
-            TidyError::other(
-                "database",
-                format!("Could not inspect moves table: {error}"),
-            )
-        })?;
-    let columns = statement
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|error| {
-            TidyError::other(
-                "database",
-                format!("Could not inspect moves table: {error}"),
-            )
-        })?;
-    let mut has_status = false;
-    for column in columns {
-        if column.map_err(|error| {
-            TidyError::other(
-                "database",
-                format!("Could not inspect moves table: {error}"),
-            )
-        })? == "status"
-        {
-            has_status = true;
-        }
-    }
-    drop(statement);
-    if !has_status {
-        connection
-            .execute_batch("ALTER TABLE moves ADD COLUMN status TEXT NOT NULL DEFAULT 'applied'")
-            .map_err(|error| {
-                TidyError::other(
-                    "database",
-                    format!("Could not migrate moves table: {error}"),
-                )
-            })?;
-    }
-
-    // Search index tables (`indexed_files` + FTS5 `files_fts`) live in the
-    // same local SQLite file and migrate idempotently via IF NOT EXISTS.
-    crate::indexer::ensure_schema(connection)?;
-    Ok(())
+/// Apply all pending schema migrations. Kept as the historical entry point
+/// used by `open_at` and callers outside this module.
+fn ensure_schema(connection: &Connection) -> Result<(), TidyError> {
+    migrate(connection)
 }
 
 fn open_at(path: &Path) -> Result<Connection, crate::error::TidyError> {
@@ -872,6 +929,185 @@ mod tests {
         let again = clear_history_at(&path).unwrap();
         assert_eq!(again.batches_cleared, 0);
         assert_eq!(again.moves_cleared, 0);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn schema_version(connection: &Connection) -> i64 {
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// A database exactly as v0.1.0 created it: journal tables without the
+    /// per-move status column, no search index, user_version never stamped.
+    fn v010_fixture(path: &Path) {
+        let connection = Connection::open(path).unwrap();
+        connection
+            .execute_batch(
+                "
+CREATE TABLE batches (
+  id            TEXT PRIMARY KEY,
+  created_at    TEXT NOT NULL,
+  source_folder TEXT NOT NULL,
+  model         TEXT NOT NULL,
+  files_changed INTEGER NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE moves (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id        TEXT NOT NULL,
+  original_path   TEXT NOT NULL,
+  new_path        TEXT NOT NULL,
+  suggested_name  TEXT NOT NULL,
+  target_folder   TEXT NOT NULL,
+  created_folders TEXT NOT NULL DEFAULT '[]',
+  moved_at        TEXT NOT NULL,
+  FOREIGN KEY(batch_id) REFERENCES batches(id)
+);
+CREATE INDEX idx_moves_batch ON moves(batch_id);
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO batches (id, created_at, source_folder, model, files_changed, status)
+                 VALUES ('old-batch', '2026-01-01T00:00:00Z', '/tmp', 'rules', 1, 'applied')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO moves (batch_id, original_path, new_path, suggested_name, target_folder, created_folders, moved_at)
+                 VALUES ('old-batch', '/tmp/a.pdf', '/tmp/Documents/a.pdf', 'a.pdf', 'Documents', '[\"/tmp/Documents\"]', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn migrates_a_v010_database_and_preserves_history() {
+        let path = temp_db("migrate-v010");
+        v010_fixture(&path);
+
+        // Opening through the normal entry point runs the migration ladder.
+        let connection = open_at(&path).unwrap();
+        assert_eq!(schema_version(&connection), LATEST_SCHEMA_VERSION);
+
+        // The status column now exists and old rows got the applied default.
+        let status: String = connection
+            .query_row(
+                "SELECT status FROM moves WHERE original_path = '/tmp/a.pdf'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "applied");
+
+        // The batch row survived, and journal operations work on the migrated
+        // database as if it had always been current.
+        let info = batch_info_at(&path, "old-batch").unwrap().unwrap();
+        assert_eq!(info.status, "applied");
+        record_pending_batch(
+            &path,
+            "new-batch",
+            "/tmp",
+            "rules",
+            &[recorded("/tmp/b.pdf", "/tmp/Documents/b.pdf")],
+        )
+        .unwrap();
+        assert_eq!(count_batch_moves(&path, "new-batch").unwrap(), 1);
+
+        // The search index tables exist after migration.
+        let indexed_tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('indexed_files', 'files_fts')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed_tables, 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migration_is_idempotent_and_never_regresses() {
+        let path = temp_db("migrate-idempotent");
+        v010_fixture(&path);
+
+        {
+            let connection = open_at(&path).unwrap();
+            assert_eq!(schema_version(&connection), LATEST_SCHEMA_VERSION);
+        }
+        // Reopen: no step runs again, the version stays put and data is intact.
+        {
+            let connection = open_at(&path).unwrap();
+            assert_eq!(schema_version(&connection), LATEST_SCHEMA_VERSION);
+            let moves: i64 = connection
+                .query_row("SELECT COUNT(*) FROM moves", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(moves, 1);
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_current_database_opened_by_an_older_binary_stamps_cleanly() {
+        // Simulates a v0.2.x database: fully migrated shape but user_version
+        // still 0 because older binaries never tracked it.
+        let path = temp_db("migrate-unstamped");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "
+CREATE TABLE batches (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, source_folder TEXT NOT NULL, model TEXT NOT NULL, files_changed INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
+CREATE TABLE moves (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT NOT NULL, original_path TEXT NOT NULL, new_path TEXT NOT NULL, suggested_name TEXT NOT NULL, target_folder TEXT NOT NULL, created_folders TEXT NOT NULL DEFAULT '[]', moved_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', FOREIGN KEY(batch_id) REFERENCES batches(id));
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+",
+                )
+                .unwrap();
+        }
+
+        let connection = open_at(&path).unwrap();
+        assert_eq!(schema_version(&connection), LATEST_SCHEMA_VERSION);
+
+        // The pre-existing pending default is untouched — m2 must not ALTER a
+        // table that already has the column.
+        let default_sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'moves'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(default_sql.contains("DEFAULT 'pending'"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fresh_database_opens_at_latest_schema_version() {
+        let path = temp_db("migrate-fresh");
+        let connection = open_at(&path).unwrap();
+        assert_eq!(schema_version(&connection), LATEST_SCHEMA_VERSION);
+
+        let journal_tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('batches', 'moves', 'settings')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(journal_tables, 3);
 
         let _ = std::fs::remove_file(&path);
     }
