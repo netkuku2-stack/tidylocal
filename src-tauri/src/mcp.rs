@@ -312,6 +312,7 @@ pub async fn handle_request(request: Value) -> Option<Value> {
 /// Cursor. All log output stays on stderr so the protocol stream stays clean.
 pub fn run_stdio() {
     crate::init_tracing();
+    crate::indexer::register_vec_extension();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

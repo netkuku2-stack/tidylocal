@@ -15,6 +15,7 @@ mod run;
 mod schema;
 mod search;
 mod text;
+mod vec;
 mod walk;
 
 pub(crate) use chunk::ensure_chunk_schema;
@@ -36,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(test)]
 pub(crate) use text::INDEX_TEXT_LIMIT;
+pub(crate) use vec::register_vec_extension;
 
 #[cfg(test)]
 mod tests {

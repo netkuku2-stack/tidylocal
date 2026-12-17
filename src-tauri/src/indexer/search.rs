@@ -180,6 +180,32 @@ pub(crate) fn chunk_semantic_search(
     if query_vector.is_empty() {
         return Ok(Vec::new());
     }
+    // ANN (sqlite-vec) above the brute-force threshold; brute-force below it
+    // or whenever the extension is missing or a KNN query fails. Semantic
+    // search never depends on ANN being available.
+    let chunk_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM indexed_chunks WHERE embedding_blob IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not count chunk embeddings: {error}"),
+            )
+        })?;
+    if super::vec::should_use_ann(chunk_count.max(0) as usize)
+        && super::vec::vec_available(connection)
+    {
+        match super::vec::ann_chunk_search(connection, query_vector, filter, embedding_model, limit)
+        {
+            Ok(hits) => return Ok(hits),
+            Err(error) => {
+                tracing::warn!("ANN search failed, using brute force: {error}");
+            }
+        }
+    }
     let mut statement = connection
         .prepare(
             "SELECT f.id, c.embedding_blob FROM indexed_chunks c

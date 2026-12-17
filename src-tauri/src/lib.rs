@@ -55,6 +55,7 @@ pub fn init_tracing() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_tracing();
+    indexer::register_vec_extension();
     tracing::info!("TidyLocal starting");
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

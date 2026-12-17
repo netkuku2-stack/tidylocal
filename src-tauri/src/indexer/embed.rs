@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 
 use crate::error::TidyError;
@@ -275,6 +275,44 @@ pub(crate) fn store_chunk_embedding(
     model: &str,
 ) -> Result<(), TidyError> {
     let connection = open_at(db_path)?;
+    // If the chunk was previously embedded by a model with a different
+    // dimension, its old vec0 row lives in another table — remove it so the
+    // ANN mirror never holds a stale vector for this chunk.
+    let old_dim: Option<i64> = connection
+        .query_row(
+            "SELECT length(embedding_blob) / 4 FROM indexed_chunks
+             WHERE id = ?1 AND embedding_blob IS NOT NULL",
+            params![chunk_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not inspect old chunk embedding: {error}"),
+            )
+        })?;
+    if let Some(old_dim) = old_dim {
+        let new_dim = blob.len() / 4;
+        if old_dim as usize != new_dim {
+            if let Ok(exists) = super::vec::vec_table_exists(&connection, old_dim as usize) {
+                if exists {
+                    let table = super::vec::vec_table_name(old_dim as usize);
+                    connection
+                        .execute(
+                            &format!("DELETE FROM {table} WHERE rowid = ?1"),
+                            params![chunk_id],
+                        )
+                        .map_err(|error| {
+                            TidyError::other(
+                                "index",
+                                format!("Could not clean old vec row: {error}"),
+                            )
+                        })?;
+                }
+            }
+        }
+    }
     connection
         .execute(
             "UPDATE indexed_chunks SET embedding_blob = ?1, embedding_model = ?2 WHERE id = ?3",
@@ -283,6 +321,7 @@ pub(crate) fn store_chunk_embedding(
         .map_err(|error| {
             TidyError::other("index", format!("Could not store chunk embedding: {error}"))
         })?;
+    super::vec::sync_vec_row(&connection, chunk_id, blob)?;
     Ok(())
 }
 

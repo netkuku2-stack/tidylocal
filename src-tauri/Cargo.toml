@@ -40,6 +40,7 @@ kamadak-exif = "0.6"
 
 # Local history database (bundled SQLite avoids a system dependency on Windows)
 rusqlite = { version = "0.41", features = ["bundled"] }
+sqlite-vec = "0.1.9"
 
 # OS keychain storage for the optional cloud API key (Windows Credential
 # Manager / macOS Keychain / Linux Secret Service)

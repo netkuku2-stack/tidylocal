@@ -123,6 +123,7 @@ fn write_chunks(
     file_id: i64,
     text: &str,
 ) -> Result<(), TidyError> {
+    super::vec::delete_vec_rows_for_file(transaction, file_id)?;
     transaction
         .execute(
             "DELETE FROM indexed_chunks WHERE file_id = ?1",
