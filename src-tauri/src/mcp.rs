@@ -12,12 +12,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{
-    commands::{
-        analyze::analyze_files,
-        files::apply_changes_with,
-        scan::scan_files_with_progress,
-    },
+    commands::{analyze::analyze_files, files::apply_changes_with, scan::scan_files_with_progress},
     db,
+    error::TidyError,
     models::{AnalysisOptions, AnalysisRule, ApplyChange, ScanOptions},
     util,
 };
@@ -157,10 +154,14 @@ pub fn tools_list() -> Value {
 fn analysis_options(args: &PreviewArgs) -> AnalysisOptions {
     let mode = args.mode.clone();
     AnalysisOptions {
-        model: args
-            .model
-            .clone()
-            .unwrap_or_else(|| if mode == "cloud" { "gpt-4o-mini" } else { "llama3.2" }.to_string()),
+        model: args.model.clone().unwrap_or_else(|| {
+            if mode == "cloud" {
+                "gpt-4o-mini"
+            } else {
+                "llama3.2"
+            }
+            .to_string()
+        }),
         ollama_endpoint: args
             .ollama_endpoint
             .clone()
@@ -179,11 +180,16 @@ fn analysis_options(args: &PreviewArgs) -> AnalysisOptions {
     }
 }
 
-async fn preview_folder(arguments: &Value) -> Result<String, String> {
-    let args: PreviewArgs = serde_json::from_value(arguments.clone())
-        .map_err(|error| format!("Invalid scan_and_preview_folder arguments: {error}"))?;
+async fn preview_folder(arguments: &Value) -> Result<String, TidyError> {
+    let args: PreviewArgs = serde_json::from_value(arguments.clone()).map_err(|error| {
+        TidyError::Mcp(format!(
+            "Invalid scan_and_preview_folder arguments: {error}"
+        ))
+    })?;
     if args.path.trim().is_empty() {
-        return Err("path must be a non-empty absolute folder".to_string());
+        return Err(TidyError::Mcp(
+            "path must be a non-empty absolute folder".to_string(),
+        ));
     }
 
     let options = ScanOptions {
@@ -199,24 +205,26 @@ async fn preview_folder(arguments: &Value) -> Result<String, String> {
         "count": suggestions.len(),
         "suggestions": suggestions
     }))
-    .map_err(|error| format!("Could not serialize preview: {error}"))
+    .map_err(|error| TidyError::Mcp(format!("Could not serialize preview: {error}")))
 }
 
-async fn organize_folder(arguments: &Value) -> Result<String, String> {
+async fn organize_folder(arguments: &Value) -> Result<String, TidyError> {
     let args: OrganizeArgs = serde_json::from_value(arguments.clone())
-        .map_err(|error| format!("Invalid organize_folder arguments: {error}"))?;
+        .map_err(|error| TidyError::Mcp(format!("Invalid organize_folder arguments: {error}")))?;
     if !args.confirm {
-        return Err("Confirmation required: set confirm=true after reviewing the preview.".to_string());
+        return Err(TidyError::Mcp(
+            "Confirmation required: set confirm=true after reviewing the preview.".to_string(),
+        ));
     }
     if args.changes.is_empty() {
-        return Err("No changes were supplied.".to_string());
+        return Err(TidyError::Mcp("No changes were supplied.".to_string()));
     }
     for change in &args.changes {
         if !util::path_within(&args.path, &change.original_path) {
-            return Err(format!(
+            return Err(TidyError::Mcp(format!(
                 "Refusing move outside {}: {}",
                 args.path, change.original_path
-            ));
+            )));
         }
     }
 
@@ -244,7 +252,7 @@ async fn organize_folder(arguments: &Value) -> Result<String, String> {
         "skipped": result.skipped,
         "undo": "Open History & Undo in TidyLocal and undo this batch id."
     }))
-    .map_err(|error| format!("Could not serialize result: {error}"))
+    .map_err(|error| TidyError::Mcp(format!("Could not serialize result: {error}")))
 }
 
 /// Handle one JSON-RPC message. Returns `None` for notifications, which must
@@ -285,11 +293,11 @@ pub async fn handle_request(request: Value) -> Option<Value> {
             let outcome = match name.as_str() {
                 "scan_and_preview_folder" => preview_folder(&arguments).await,
                 "organize_folder" => organize_folder(&arguments).await,
-                _ => Err(format!("Unknown tool: {name}")),
+                _ => Err(TidyError::Mcp(format!("Unknown tool: {name}"))),
             };
             match outcome {
                 Ok(text) => rpc_ok(id, tool_text(text)),
-                Err(error) => rpc_ok(id, tool_failure(&error)),
+                Err(error) => rpc_ok(id, tool_failure(&error.to_string())),
             }
         }
         _ => rpc_error(id, -32601, "Method not found"),
@@ -354,7 +362,9 @@ mod tests {
         assert_eq!(tools.len(), 2);
         assert_eq!(tools[0]["name"], "scan_and_preview_folder");
         assert_eq!(tools[1]["name"], "organize_folder");
-        let required = tools[1]["inputSchema"]["required"].as_array().expect("required");
+        let required = tools[1]["inputSchema"]["required"]
+            .as_array()
+            .expect("required");
         assert!(required.iter().any(|value| value == "confirm"));
     }
 
