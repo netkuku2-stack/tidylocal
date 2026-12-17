@@ -6,6 +6,7 @@ use tauri::AppHandle;
 
 use crate::{
     db,
+    error::TidyError,
     models::{AnalysisRule, AppSettingsSnapshot, CloudKeyStatus, RulePackImport},
     secrets,
 };
@@ -15,15 +16,18 @@ const SETTINGS_KEY: &str = "app_settings";
 const MAX_RULE_PACK_BYTES: u64 = 512 * 1024;
 
 /// Strip keychain-derived fields and any legacy plaintext key before writing.
-fn sanitized_settings_json(settings: &AppSettingsSnapshot) -> Result<String, String> {
-    let mut value = serde_json::to_value(settings)
-        .map_err(|error| format!("Could not serialize settings: {error}"))?;
+fn sanitized_settings_json(settings: &AppSettingsSnapshot) -> Result<String, TidyError> {
+    let mut value = serde_json::to_value(settings).map_err(|error| {
+        TidyError::other("settings", format!("Could not serialize settings: {error}"))
+    })?;
     if let Value::Object(map) = &mut value {
         map.remove("cloudApiKey");
         map.remove("hasCloudApiKey");
         map.remove("cloudApiKeyMasked");
     }
-    serde_json::to_string(&value).map_err(|error| format!("Could not serialize settings: {error}"))
+    serde_json::to_string(&value).map_err(|error| {
+        TidyError::other("settings", format!("Could not serialize settings: {error}"))
+    })
 }
 
 /// Missing fields are filled from defaults, so older databases keep working
@@ -65,8 +69,12 @@ pub fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
             needs_rewrite = true;
         }
     }
-    let default_value = serde_json::to_value(&defaults)
-        .map_err(|error| format!("Could not build default settings: {error}"))?;
+    let default_value = serde_json::to_value(&defaults).map_err(|error| {
+        TidyError::other(
+            "settings",
+            format!("Could not build default settings: {error}"),
+        )
+    })?;
 
     if let (Value::Object(map), Value::Object(default_map)) = (&mut stored, default_value) {
         for (key, value) in default_map {
@@ -74,8 +82,9 @@ pub fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
         }
     }
 
-    let mut snapshot: AppSettingsSnapshot = serde_json::from_value(stored)
-        .map_err(|error| format!("Stored settings are invalid: {error}"))?;
+    let mut snapshot: AppSettingsSnapshot = serde_json::from_value(stored).map_err(|error| {
+        TidyError::other("settings", format!("Stored settings are invalid: {error}"))
+    })?;
 
     if needs_rewrite {
         let clean = sanitized_settings_json(&snapshot)?;
@@ -106,7 +115,7 @@ pub fn save_cloud_api_key(key: String) -> Result<CloudKeyStatus, String> {
 pub fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String, String> {
     let target = path.trim();
     if target.is_empty() {
-        return Err("Choose where to save the rule pack".to_string());
+        return Err(TidyError::other("rule_pack", "Choose where to save the rule pack").into());
     }
     let target_path = std::path::Path::new(target);
     let has_json_extension = target_path
@@ -114,17 +123,24 @@ pub fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String
         .and_then(|value| value.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
     if !has_json_extension {
-        return Err("Rule packs must be saved as .json files".to_string());
+        return Err(
+            TidyError::other("rule_pack", "Rule packs must be saved as .json files").into(),
+        );
     }
     let payload = json!({
         "tidylocalRulePack": 1,
         "exportedAt": chrono::Utc::now().to_rfc3339(),
         "rules": rules,
     });
-    let text = serde_json::to_string_pretty(&payload)
-        .map_err(|error| format!("Could not serialize rule pack: {error}"))?;
-    std::fs::write(target_path, text)
-        .map_err(|error| format!("Could not write rule pack: {error}"))?;
+    let text = serde_json::to_string_pretty(&payload).map_err(|error| {
+        TidyError::other(
+            "rule_pack",
+            format!("Could not serialize rule pack: {error}"),
+        )
+    })?;
+    std::fs::write(target_path, text).map_err(|error| {
+        TidyError::other("rule_pack", format!("Could not write rule pack: {error}"))
+    })?;
     Ok(target.to_string())
 }
 
@@ -134,27 +150,32 @@ pub fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String
 pub fn import_rule_pack(path: String) -> Result<RulePackImport, String> {
     let target = path.trim();
     if target.is_empty() {
-        return Err("Choose a rule pack file to import".to_string());
+        return Err(TidyError::other("rule_pack", "Choose a rule pack file to import").into());
     }
-    let metadata =
-        std::fs::metadata(target).map_err(|error| format!("Could not open rule pack: {error}"))?;
+    let metadata = std::fs::metadata(target).map_err(|error| {
+        TidyError::other("rule_pack", format!("Could not open rule pack: {error}"))
+    })?;
     if !metadata.is_file() {
-        return Err("Rule pack must be a file".to_string());
+        return Err(TidyError::other("rule_pack", "Rule pack must be a file").into());
     }
     if metadata.len() > MAX_RULE_PACK_BYTES {
-        return Err("Rule pack is larger than 512 KB".to_string());
+        return Err(TidyError::other("rule_pack", "Rule pack is larger than 512 KB").into());
     }
-    let raw = std::fs::read_to_string(target)
-        .map_err(|error| format!("Could not read rule pack: {error}"))?;
-    let value: Value =
-        serde_json::from_str(&raw).map_err(|_| "Rule pack is not valid JSON".to_string())?;
+    let raw = std::fs::read_to_string(target).map_err(|error| {
+        TidyError::other("rule_pack", format!("Could not read rule pack: {error}"))
+    })?;
+    let value: Value = serde_json::from_str(&raw)
+        .map_err(|_| TidyError::other("rule_pack", "Rule pack is not valid JSON"))?;
     let items = value
         .get("rules")
         .and_then(Value::as_array)
         .cloned()
         .or_else(|| value.as_array().cloned())
         .ok_or_else(|| {
-            "Rule pack must be a JSON array or an object with a \"rules\" array".to_string()
+            TidyError::other(
+                "rule_pack",
+                "Rule pack must be a JSON array or an object with a \"rules\" array",
+            )
         })?;
 
     let mut rules = Vec::new();
@@ -214,7 +235,7 @@ pub fn import_rule_pack(path: String) -> Result<RulePackImport, String> {
         });
     }
     if rules.is_empty() {
-        return Err("No valid rules found in this pack".to_string());
+        return Err(TidyError::other("rule_pack", "No valid rules found in this pack").into());
     }
     Ok(RulePackImport { rules, skipped })
 }
