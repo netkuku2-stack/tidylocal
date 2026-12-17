@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath, URL } from "node:url";
@@ -20,6 +20,23 @@ export default defineConfig({
     },
   },
   clearScreen: false,
+  test: {
+    environment: "node",
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    coverage: {
+      provider: "v8",
+      include: ["src/store/**/*.ts", "src/lib/**/*.ts"],
+      // React hook needing a component renderer; covered by e2e instead.
+      exclude: ["src/lib/useAppVersion.ts"],
+      reporter: ["text", "json-summary"],
+      thresholds: {
+        lines: 50,
+        functions: 50,
+        branches: 50,
+        statements: 50,
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

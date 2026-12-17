@@ -11,7 +11,29 @@ import type { ReactNode } from "react";
 import { DEFAULT_SETTINGS, MOCK_OLLAMA, MOCK_WATCH_EVENTS } from "@/data/mockData";
 import { presetToRules } from "@/data/rulePresets";
 import type { RulePreset } from "@/data/rulePresets";
-import { isNoChangeRow } from "@/lib/organize";
+import {
+  addImportedRules as addRulesToSettings,
+  addRuleToSettings,
+  actionableIds,
+  applyNotice,
+  applyOutcomeSummary,
+  clearedWorkspace,
+  duplicateItems,
+  errorMessage,
+  historyBatchFromRecord,
+  idsOf,
+  importedRulesNotice,
+  itemsFromSuggestions,
+  mergeSettingsPatch,
+  ollamaStatusFromSnapshot,
+  patchFile,
+  removeRuleFromSettings,
+  selectionAfterFilePatch,
+  toggleRuleInSettings,
+  toggleSelection,
+  undoNotice,
+  watchEventsAfter,
+} from "@/store/appStoreLogic";
 import {
   analyzeFiles,
   applyChanges as invokeApplyChanges,
@@ -40,7 +62,6 @@ import type {
   CustomRule,
   FileAnalysisItem,
   HistoryBatch,
-  HistoryRecord,
   OllamaSnapshot,
   OllamaStatus,
   PageId,
@@ -129,36 +150,6 @@ interface AppStoreValue {
 }
 
 const AppStoreContext = createContext<AppStoreValue | null>(null);
-
-function toHistoryBatch(record: HistoryRecord): HistoryBatch {
-  return {
-    id: record.id,
-    createdAt: record.createdAt,
-    sourceFolder: record.sourceFolder,
-    filesChanged: record.filesChanged,
-    model: record.model,
-    status: record.status,
-    entries: record.entries.map((entry) => ({
-      id: entry.id,
-      originalName: entry.originalName,
-      originalPath: entry.originalPath,
-      suggestedName: entry.suggestedName,
-      targetFolder: entry.targetFolder,
-      category: "other",
-      confidence: 100,
-      reason: `Applied at ${entry.movedAt}`,
-      status: "applied",
-      sizeBytes: 0,
-      modifiedAt: entry.movedAt,
-      duplicateGroup: null,
-      duplicateOf: null,
-    })),
-  };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
   const isNative = nativeAvailable();
@@ -261,7 +252,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const refreshHistory = useCallback(async () => {
     try {
       const records = await getHistory();
-      setHistory(records.map(toHistoryBatch));
+      setHistory(records.map(historyBatchFromRecord));
     } catch (error) {
       console.error("TidyLocal: could not load history", error);
     }
@@ -270,19 +261,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const refreshOllama = useCallback(async () => {
     try {
       const snapshot: OllamaSnapshot = await checkOllamaStatus(settings.ollamaEndpoint);
-      setOllama((previous) => ({
-        ...previous,
-        connected: snapshot.connected,
-        // Always mirror what Ollama actually reports: never keep stale or
-        // mock model names alive when the server has none installed.
-        availableModels: snapshot.connected ? snapshot.models : [],
-        activeModel: snapshot.models.includes(previous.activeModel)
-          ? previous.activeModel
-          : (snapshot.models[0] ?? previous.activeModel),
-        latencyMs: snapshot.latencyMs ?? undefined,
-        error: snapshot.error ?? undefined,
-        endpoint: settings.ollamaEndpoint,
-      }));
+      setOllama((previous) =>
+        ollamaStatusFromSnapshot(previous, snapshot, settings.ollamaEndpoint),
+      );
     } catch (error) {
       setOllama((previous) => ({
         ...previous,
@@ -334,40 +315,23 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   ]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((previous) => ({
-      ...previous,
-      ...patch,
-      // Any manual engine change is a deliberate choice; remember it so the
-      // auto-promotion above never overrides it on a future launch.
-      ...("analysisMode" in patch ? { analysisModeExplicit: true } : {}),
-    }));
+    setSettings((previous) => mergeSettingsPatch(previous, patch));
   }, []);
 
   const addRule = useCallback(
     (rule: Omit<CustomRule, "id">) => {
-      setSettings((previous) => ({
-        ...previous,
-        customRules: [...previous.customRules, { ...rule, id: `rule-${Date.now()}` }],
-      }));
+      setSettings((previous) => addRuleToSettings(previous, rule, `rule-${Date.now()}`));
       notify("Rule added to your local configuration.");
     },
     [notify],
   );
 
   const toggleRule = useCallback((id: string) => {
-    setSettings((previous) => ({
-      ...previous,
-      customRules: previous.customRules.map((rule) =>
-        rule.id === id ? { ...rule, enabled: !rule.enabled } : rule,
-      ),
-    }));
+    setSettings((previous) => toggleRuleInSettings(previous, id));
   }, []);
 
   const removeRule = useCallback((id: string) => {
-    setSettings((previous) => ({
-      ...previous,
-      customRules: previous.customRules.filter((rule) => rule.id !== id),
-    }));
+    setSettings((previous) => removeRuleFromSettings(previous, id));
   }, []);
 
   const applyRulePreset = useCallback(
@@ -404,12 +368,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toggleFile = useCallback((id: string) => {
-    setSelectedIds((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setSelectedIds((previous) => toggleSelection(previous, id));
   }, []);
 
   const allSelected = files.length > 0 && selectedIds.size === files.length;
@@ -423,38 +382,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       id: string,
       patch: Partial<Pick<FileAnalysisItem, "suggestedName" | "targetFolder">>,
     ) => {
-      const applyPatch = (file: FileAnalysisItem): FileAnalysisItem => {
-        const next = { ...file, ...patch };
-        if (patch.suggestedName !== undefined) {
-          next.suggestedName = patch.suggestedName.trim() || file.suggestedName;
-        }
-        if (patch.targetFolder !== undefined) {
-          next.targetFolder = patch.targetFolder.trim();
-        }
-        return next;
-      };
       setFiles((previous) =>
-        previous.map((file) => (file.id === id ? applyPatch(file) : file)),
+        previous.map((file) => (file.id === id ? patchFile(file, patch) : file)),
       );
-      setSelectedIds((previous) => {
-        const current = files.find((file) => file.id === id);
-        if (!current) return previous;
-        const updated = applyPatch(current);
-        const wasNoChange = isNoChangeRow(current, selectedFolder);
-        const nowNoChange = isNoChangeRow(updated, selectedFolder);
-        if (nowNoChange) {
-          if (!previous.has(id)) return previous;
-          const next = new Set(previous);
-          next.delete(id);
-          return next;
-        }
-        if (wasNoChange && !previous.has(id) && current.status === "pending") {
-          const next = new Set(previous);
-          next.add(id);
-          return next;
-        }
-        return previous;
-      });
+      setSelectedIds((previous) =>
+        selectionAfterFilePatch(files, previous, id, patch, selectedFolder),
+      );
     },
     [files, selectedFolder],
   );
@@ -462,10 +395,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const duplicateCount = files.filter((file) => file.duplicateOf).length;
 
   const trashDuplicates = useCallback(async () => {
-    const copies = files.filter((file) => file.duplicateOf);
+    const copies = duplicateItems(files);
     if (copies.length === 0) return;
     const paths = copies.map((file) => file.originalPath);
-    const ids = new Set(copies.map((file) => file.id));
+    const ids = idsOf(copies);
     try {
       const result = await moveDuplicatesToTrash(selectedFolder ?? "", paths);
       setFiles((previous) => previous.filter((file) => !ids.has(file.id)));
@@ -520,35 +453,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         renameInPlace: settings.renameInPlace,
       });
 
-      const items: FileAnalysisItem[] = suggestions.map((suggestion) => ({
-        id: suggestion.id,
-        originalName: suggestion.originalName,
-        originalPath: suggestion.originalPath,
-        suggestedName: suggestion.suggestedName,
-        targetFolder: suggestion.targetFolder,
-        category: suggestion.category,
-        confidence: suggestion.confidence,
-        reason: suggestion.reason,
-        status: "pending",
-        sizeBytes: suggestion.sizeBytes,
-        modifiedAt: suggestion.modifiedAt,
-        duplicateGroup: suggestion.duplicateGroup ?? null,
-        duplicateOf: suggestion.duplicateOf ?? null,
-        contentPreview: suggestion.contentPreview ?? null,
-        exifDate: suggestion.exifDate ?? null,
-        exifCamera: suggestion.exifCamera ?? null,
-        applyMessage: null,
-      }));
+      const items = itemsFromSuggestions(suggestions);
 
       // No-op rows (file already at its destination) start unchecked so Apply
       // only touches files that will really change.
-      const actionable = items.filter(
-        (item) => !isNoChangeRow(item, target ?? null),
-      );
+      const actionable = actionableIds(items, target ?? null);
       const noChangeCount = items.length - actionable.length;
 
       setFiles(items);
-      setSelectedIds(new Set(actionable.map((item) => item.id)));
+      setSelectedIds(new Set(actionable));
       setScanProgress(100);
       setScanStage("Preview ready");
       setScanStatus("complete");
@@ -564,11 +477,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       const message = errorMessage(error);
       if (/cancel/i.test(message)) {
-        setScanStatus("idle");
-        setScanProgress(0);
-        setScanStage("");
-        setFiles([]);
-        setSelectedIds(new Set());
+        const cleared = clearedWorkspace();
+        setFiles(cleared.files);
+        setSelectedIds(cleared.selectedIds);
+        setScanStatus(cleared.scanStatus);
+        setScanProgress(cleared.scanProgress);
+        setScanStage(cleared.scanStage);
         notify("Scan cancelled. Choose a folder whenever you are ready.", "info");
       } else {
         setScanStatus("complete");
@@ -583,11 +497,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const cancelOperation = useCallback(async () => {
     if (!isNative) {
-      setScanStatus("idle");
-      setScanProgress(0);
-      setScanStage("");
-      setFiles([]);
-      setSelectedIds(new Set());
+      const cleared = clearedWorkspace();
+      setFiles(cleared.files);
+      setSelectedIds(cleared.selectedIds);
+      setScanStatus(cleared.scanStatus);
+      setScanProgress(cleared.scanProgress);
+      setScanStage(cleared.scanStage);
       notify("Scan cancelled.", "info");
       return;
     }
@@ -600,11 +515,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [isNative, notify]);
 
   const clearWorkspace = useCallback(() => {
-    setFiles([]);
-    setSelectedIds(new Set());
-    setScanStatus("idle");
-    setScanProgress(0);
-    setScanStage("");
+    const cleared = clearedWorkspace();
+    setFiles(cleared.files);
+    setSelectedIds(cleared.selectedIds);
+    setScanStatus(cleared.scanStatus);
+    setScanProgress(cleared.scanProgress);
+    setScanStage(cleared.scanStage);
     setSelectedFolder(null);
     notify("Workspace cleared — choose a folder to start again.", "info");
   }, [notify]);
@@ -633,64 +549,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         model,
       );
 
-      const outcomes = result.outcomes ?? [];
-      const outcomeByPath = new Map(outcomes.map((outcome) => [outcome.originalPath, outcome]));
-
-      setFiles((previous) =>
-        previous.map((file) => {
-          if (!selectedIds.has(file.id)) return file;
-          const outcome = outcomeByPath.get(file.originalPath);
-          if (!outcome) return file;
-          if (outcome.status === "applied") {
-            return { ...file, status: "applied", applyMessage: null };
-          }
-          if (outcome.status === "unchanged") {
-            return {
-              ...file,
-              status: "unchanged",
-              applyMessage: outcome.message ?? "Already in place",
-            };
-          }
-          return {
-            ...file,
-            status: "failed",
-            applyMessage: outcome.message ?? "Could not be applied",
-          };
-        }),
-      );
-
-      // Only rows that failed or were skipped stay selected for a retry.
-      const retryIds = new Set(
-        [...selectedIds].filter((id) => {
-          const file = files.find((item) => item.id === id);
-          const outcome = file ? outcomeByPath.get(file.originalPath) : undefined;
-          return outcome?.status === "failed" || outcome?.status === "skipped";
-        }),
-      );
-      setSelectedIds(retryIds);
-
-      const appliedCount = outcomes.filter((outcome) => outcome.status === "applied").length;
-      const unchangedCount = outcomes.filter((outcome) => outcome.status === "unchanged").length;
-      const notApplied = outcomes.filter(
-        (outcome) => outcome.status === "failed" || outcome.status === "skipped",
-      ).length;
+      const summary = applyOutcomeSummary(files, selectedIds, result.outcomes ?? []);
+      setFiles(summary.files);
+      setSelectedIds(summary.selectedIds);
 
       await refreshHistory();
-      if (appliedCount === 0 && unchangedCount > 0 && notApplied === 0) {
-        notify("No files changed — every selected row is already in place.", "info");
-      } else if (appliedCount === 0) {
-        notify(
-          `No files were changed${notApplied > 0 ? ` — ${notApplied} row${notApplied === 1 ? "" : "s"} could not be applied` : ""}.`,
-          "info",
-        );
-      } else {
-        const parts = [
-          `${appliedCount} file${appliedCount === 1 ? "" : "s"} organized`,
-        ];
-        if (unchangedCount > 0) parts.push(`${unchangedCount} already in place`);
-        if (notApplied > 0) parts.push(`${notApplied} need${notApplied === 1 ? "s" : ""} attention`);
-        notify(`${parts.join(" · ")}. Undo is available in History.`);
-      }
+      const notice = applyNotice(summary);
+      notify(notice.message, notice.tone);
     } catch (error) {
       const message = errorMessage(error);
       setFiles((previous) =>
@@ -709,18 +574,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       try {
         const result = await invokeUndoBatch(id);
         await refreshHistory();
-        const conflicts =
-          result.conflicts > 0
-            ? ` ${result.conflicts} file${result.conflicts === 1 ? "" : "s"} left in place because the original path is occupied.`
-            : "";
-        const failed =
-          result.failed > 0
-            ? ` ${result.failed} file${result.failed === 1 ? "" : "s"} could not be restored.`
-            : "";
-        notify(
-          `Restored ${result.filesRestored} files and removed ${result.foldersRemoved} empty folders.${conflicts}${failed}`,
-          "info",
-        );
+        notify(undoNotice(result), "info");
       } catch (error) {
         notify(`Undo failed: ${errorMessage(error)}`, "info");
       }
@@ -745,18 +599,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const addImportedRules = useCallback(
     (rules: CustomRule[], skipped: number) => {
       if (rules.length === 0) return;
-      setSettings((previous) => ({
-        ...previous,
-        customRules: [...previous.customRules, ...rules],
-      }));
-      notify(
-        `${rules.length} rule${rules.length === 1 ? "" : "s"} imported${
-          skipped > 0
-            ? ` · ${skipped} invalid entr${skipped === 1 ? "y" : "ies"} skipped`
-            : ""
-        }.`,
-        skipped > 0 ? "info" : "success",
-      );
+      setSettings((previous) => addRulesToSettings(previous, rules));
+      const notice = importedRulesNotice(rules.length, skipped);
+      notify(notice.message, notice.tone);
     },
     [notify],
   );
@@ -850,7 +695,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void Promise.all([
       onWatchEvent((event) => {
         if (!active) return;
-        setWatchEvents((previous) => [event, ...previous].slice(0, 40));
+        setWatchEvents((previous) => watchEventsAfter(previous, event));
         if (event.kind === "moved") {
           void refreshHistory();
           notify(`${event.file} → ${event.message}`, "success");
