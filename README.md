@@ -20,8 +20,43 @@
 </p>
 
 <p align="center">
-  <sub>Status: <strong>v0.2.1</strong> · flagship desktop polish, safe apply outcomes &amp; community rule packs · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
+  <sub>Status: <strong>v0.2.2</strong> · self-defending release gate, single-source version &amp; verifiable downloads · <a href="RELEASE_GUIDE.md">launch kit &amp; demo script</a></sub>
 </p>
+
+---
+
+## Install
+
+Download the installer for your platform from the [latest release](https://github.com/netkuku2-stack/tidylocal/releases/latest):
+
+| Platform | Asset | Notes |
+| --- | --- | --- |
+| Windows (x64) | `TidyLocal_<version>_x64-setup.exe` (NSIS) | Unsigned — see the SmartScreen note below |
+| Windows (x64) | `TidyLocal_<version>_x64_en-US.msi` (WiX) | Unsigned — see the SmartScreen note below |
+| macOS (Apple Silicon) | `TidyLocal_<version>_aarch64.dmg` | Unsigned and not notarised |
+| Linux (amd64) | `TidyLocal_<version>_amd64.AppImage` or `TidyLocal_<version>_amd64.deb` | No signature |
+
+> **These builds are unsigned.** No code-signing certificate or Apple notarisation is used. On Windows, SmartScreen will show *"Windows protected your PC"*. Click **More info**, then **Run anyway** — only after you have verified the checksum below. On macOS, right-click the app and choose **Open** the first time, or clear the quarantine attribute with `xattr -d com.apple.quarantine /Applications/TidyLocal.app`.
+
+**Verify your download before running it.** Every release publishes a `SHA256SUMS.txt` listing the SHA-256 hash of each asset. The file is generated and checked by the release workflow before the release is published.
+
+Windows (PowerShell):
+
+```powershell
+Get-FileHash .\TidyLocal_0.2.2_x64-setup.exe -Algorithm SHA256
+# Compare the Hash value with the matching line in SHA256SUMS.txt from the release.
+```
+
+macOS / Linux:
+
+```bash
+shasum -a 256 TidyLocal_0.2.2_aarch64.dmg   # macOS
+sha256sum TidyLocal_0.2.2_amd64.AppImage    # Linux
+# Or, with SHA256SUMS.txt beside the downloaded files:
+shasum -a 256 --check SHA256SUMS.txt
+```
+
+The workflow refuses to publish a release unless the exact expected asset set is present. A documented, disabled signing step using [SignPath Foundation](https://signpath.org/) (free for OSI-licensed projects such as this MIT project) is in `.github/workflows/release.yml` for a future cycle; enabling it requires project enrolment and maintainer-provided secrets. See [RELEASE_BLOCKERS.md](RELEASE_BLOCKERS.md) for the remaining release blockers and the exact maintainer commands.
 
 ---
 
@@ -219,13 +254,21 @@ Cursor uses the same `mcpServers` shape in its MCP settings. The server writes p
 
 ## Release pipeline
 
-Pushing a version tag (for example `git tag v0.2.0 && git push origin v0.2.0`) runs `.github/workflows/release.yml`, which uses `tauri-apps/tauri-action` to build and attach:
+Pushing a version tag (for example `git tag v0.2.2 && git push origin v0.2.2`) runs `.github/workflows/release.yml`:
+
+1. A **test gate** verifies the tag matches the single-source version, then runs typecheck, frontend build and all Rust tests.
+2. Three **build legs** (Windows, macOS, Linux) each have a hard timeout and attach their assets to a **draft** release only — no leg can publish.
+3. A single **verify job** asserts the exact expected asset set (`.exe`, `.msi`, `.dmg`, `.AppImage`, `.deb`, `SHA256SUMS.txt` and `latest.json`), naming every missing asset, and only then publishes the draft as a normal (non-prerelease) release with notes extracted from `CHANGELOG.md`.
+
+Expected assets:
 
 - Windows: `.exe` (NSIS) and `.msi` (WiX)
 - macOS: `.dmg`
 - Linux: `.AppImage` and `.deb`
+- Checksums: `SHA256SUMS.txt`
+- Updater manifest: `latest.json` (requires updater signing keys — see [RELEASE_BLOCKERS.md](RELEASE_BLOCKERS.md))
 
-Releases are created as drafts so you can review and publish them. macOS artifacts are unsigned until you add a signing identity and notarization secrets.
+`latest.json` is only emitted by `tauri-action` when the Tauri updater is configured. Until updater signing keys are configured, the verify gate will fail loudly naming `latest.json` rather than publishing an incomplete release. Builds are unsigned; see the [Install](#install) section for verification and SmartScreen guidance.
 
 ## Project structure
 
