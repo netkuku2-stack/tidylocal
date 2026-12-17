@@ -206,6 +206,15 @@ pub struct ScanProgressEvent {
     pub stage: String,
 }
 
+/// Per-file progress for long-running file operations (apply / undo / trash).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProgressEvent {
+    pub completed: usize,
+    pub total: usize,
+    pub stage: String,
+}
+
 /// One folder the background watcher should observe.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

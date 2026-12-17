@@ -30,11 +30,11 @@ use commands::{
     scan::{cancel_operation, scan_directory},
     search::{index_folder, open_indexed_file, search_files},
     settings::{
-        clear_cloud_api_key, export_rule_pack, import_rule_pack, load_settings, save_cloud_api_key,
-        save_settings,
+        clear_cloud_api_key, export_rule_pack, import_rule_pack, load_settings,
+        load_settings_inner, save_cloud_api_key, save_settings,
     },
     system::get_system_info,
-    watch::{get_watch_status, start_watch, stop_watch},
+    watch::{get_watch_status, start_watch, start_watch_inner, stop_watch},
 };
 use watch::WatchState;
 
@@ -100,7 +100,7 @@ pub fn run() {
                 let close_handle = handle.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        let minimize = load_settings(close_handle.clone())
+                        let minimize = load_settings_inner(close_handle.clone())
                             .map(|settings| settings.minimize_to_tray)
                             .unwrap_or(false);
                         if minimize {
@@ -126,10 +126,10 @@ pub fn run() {
                         Err(error) => tracing::warn!("Could not reconcile pending moves: {error}"),
                     }
                 }
-                if let Ok(settings) = load_settings(boot_handle.clone()) {
+                if let Ok(settings) = load_settings_inner(boot_handle.clone()) {
                     let has_folders = settings.watched_folders.iter().any(|folder| folder.enabled);
                     if settings.auto_start_watch && has_folders {
-                        if let Err(error) = start_watch(boot_handle, settings) {
+                        if let Err(error) = start_watch_inner(boot_handle, settings) {
                             tracing::warn!("Could not resume watch mode: {error}");
                         }
                     }

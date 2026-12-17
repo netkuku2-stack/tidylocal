@@ -21,7 +21,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
-    commands::{analyze::analyze_files, files::apply_changes, scan::describe_file},
+    commands::{analyze::analyze_files, files::apply_changes_with_progress, scan::describe_file},
+    db,
     error::TidyError,
     models::{AppSettingsSnapshot, ApplyChange, WatchEvent, WatchStatus, WatchedFolder},
 };
@@ -359,13 +360,28 @@ async fn process_detected(
     };
     let batch_id = watch_session_batch_id(app, &approved_root);
 
-    match apply_changes(
-        app.clone(),
-        approved_root,
-        batch_id.clone(),
-        vec![change],
-        settings.effective_model(),
-    ) {
+    // Watch-mode moves are blocking file I/O: keep them off the async runtime.
+    let move_app = app.clone();
+    let move_root = approved_root.clone();
+    let move_batch = batch_id.clone();
+    let move_change = change;
+    let move_model = settings.effective_model();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let path = db::database_path(&move_app).map_err(String::from)?;
+        apply_changes_with_progress(
+            Some(&path),
+            Path::new(&move_root),
+            move_batch,
+            vec![move_change],
+            move_model,
+            None,
+        )
+        .map_err(String::from)
+    })
+    .await
+    .map_err(|error| format!("Watch move task failed: {error}"))
+    .and_then(|inner| inner);
+    match result {
         Ok(result) => {
             emit_event(
                 app,
@@ -405,8 +421,22 @@ fn stop_inner(app: &AppHandle) -> Result<(), TidyError> {
     Ok(())
 }
 
-#[tauri::command(async)]
-pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<WatchStatus, String> {
+/// Start watch mode. Blocking filesystem checks and watcher registration run
+/// on the blocking thread pool.
+#[tauri::command]
+pub async fn start_watch(
+    app: AppHandle,
+    settings: AppSettingsSnapshot,
+) -> Result<WatchStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || start_watch_inner(app, settings))
+        .await
+        .map_err(|error| TidyError::other("watch", format!("Watch task failed: {error}")))?
+}
+
+pub(crate) fn start_watch_inner(
+    app: AppHandle,
+    settings: AppSettingsSnapshot,
+) -> Result<WatchStatus, String> {
     let folders: Vec<WatchedFolder> = settings
         .watched_folders
         .iter()
@@ -531,8 +561,14 @@ pub fn start_watch(app: AppHandle, settings: AppSettingsSnapshot) -> Result<Watc
     })
 }
 
-#[tauri::command(async)]
-pub fn stop_watch(app: AppHandle) -> Result<WatchStatus, String> {
+#[tauri::command]
+pub async fn stop_watch(app: AppHandle) -> Result<WatchStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || stop_watch_inner(app))
+        .await
+        .map_err(|error| TidyError::other("watch", format!("Watch task failed: {error}")))?
+}
+
+pub(crate) fn stop_watch_inner(app: AppHandle) -> Result<WatchStatus, String> {
     stop_inner(&app)?;
     emit_event(&app, "stopped", "", "", "Watch mode paused", None);
     Ok(WatchStatus {
@@ -541,14 +577,18 @@ pub fn stop_watch(app: AppHandle) -> Result<WatchStatus, String> {
     })
 }
 
-#[tauri::command(async)]
-pub fn get_watch_status(app: AppHandle) -> Result<WatchStatus, String> {
-    let state = app.state::<WatchState>();
-    let settings = crate::commands::settings::load_settings(app.clone())?;
-    Ok(WatchStatus {
-        running: state.running.load(Ordering::SeqCst),
-        folders: settings.watched_folders,
+#[tauri::command]
+pub async fn get_watch_status(app: AppHandle) -> Result<WatchStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<WatchState>();
+        let settings = crate::commands::settings::load_settings_inner(app.clone())?;
+        Ok(WatchStatus {
+            running: state.running.load(Ordering::SeqCst),
+            folders: settings.watched_folders,
+        })
     })
+    .await
+    .map_err(|error| TidyError::other("watch", format!("Watch task failed: {error}")))?
 }
 
 #[cfg(test)]

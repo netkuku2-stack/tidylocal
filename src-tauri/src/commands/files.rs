@@ -12,14 +12,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use crate::{
     db::{self, RecordedMove, StoredMove},
     error::TidyError,
     models::{
-        ApplyChange, ApplyOutcome, ApplyResult, ClearHistoryResult, HistoryRecord, TrashResult,
-        UndoOutcome, UndoResult,
+        ApplyChange, ApplyOutcome, ApplyResult, ClearHistoryResult, FileProgressEvent,
+        HistoryRecord, TrashResult, UndoOutcome, UndoResult,
     },
     util,
 };
@@ -221,6 +221,22 @@ pub fn apply_changes_with(
     changes: Vec<ApplyChange>,
     model: String,
 ) -> Result<ApplyResult, TidyError> {
+    apply_changes_with_progress(database, approved_root, batch_id, changes, model, None)
+}
+
+/// Progress callback receives (completed, total) per processed change.
+pub fn apply_changes_with_progress(
+    database: Option<&Path>,
+    approved_root: &Path,
+    batch_id: String,
+    changes: Vec<ApplyChange>,
+    model: String,
+    on_progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<ApplyResult, TidyError> {
+    let total = changes.len();
+    if let Some(callback) = on_progress {
+        callback(0, total);
+    }
     if changes.is_empty() {
         return Err(TidyError::other("files", "No changes were selected"));
     }
@@ -235,7 +251,10 @@ pub fn apply_changes_with(
     let mut outcomes: Vec<ApplyOutcome> = Vec::new();
     let mut unchanged = 0usize;
 
-    for change in changes {
+    for (processed, change) in changes.into_iter().enumerate() {
+        if let Some(callback) = on_progress {
+            callback(processed + 1, total);
+        }
         let source_input = PathBuf::from(&change.original_path);
         let outcome =
             |status: &str, new_path: Option<String>, message: Option<String>| ApplyOutcome {
@@ -464,8 +483,8 @@ pub fn apply_changes_with(
     })
 }
 
-#[tauri::command(async)]
-pub fn apply_changes(
+#[tauri::command]
+pub async fn apply_changes(
     app: AppHandle,
     root: String,
     batch_id: String,
@@ -475,14 +494,31 @@ pub fn apply_changes(
     if root.trim().is_empty() {
         return Err(TidyError::other("files", "An approved source folder is required").into());
     }
-    let path = db::database_path(&app)?;
-    Ok(apply_changes_with(
-        Some(&path),
-        Path::new(&root),
-        batch_id,
-        changes,
-        model,
-    )?)
+    // File moves and trash are blocking I/O: keep them off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = db::database_path(&app).map_err(String::from)?;
+        let total = changes.len();
+        apply_changes_with_progress(
+            Some(&path),
+            Path::new(&root),
+            batch_id,
+            changes,
+            model,
+            Some(&|completed: usize, _total: usize| {
+                let _ = app.emit(
+                    "tidylocal://apply-progress",
+                    FileProgressEvent {
+                        completed,
+                        total,
+                        stage: "apply".to_string(),
+                    },
+                );
+            }),
+        )
+        .map_err(String::from)
+    })
+    .await
+    .map_err(|error| TidyError::other("files", format!("Apply task failed: {error}")))?
 }
 
 fn remove_empty_tracked_folders(canonical_root: &Path, folders: &BTreeSet<String>) -> usize {
@@ -625,7 +661,18 @@ fn restore_one(
 /// Undo a batch from an explicit database path. Returns per-file outcomes and
 /// updates both move rows and the batch status accurately, enabling retries
 /// after conflicts are resolved.
+/// Test-only delegate; production callers use [`undo_batch_with_progress`].
+#[cfg(test)]
 pub fn undo_batch_with(database: &Path, batch_id: &str) -> Result<UndoResult, TidyError> {
+    undo_batch_with_progress(database, batch_id, None)
+}
+
+/// Progress callback receives (completed, total) per processed movement.
+pub fn undo_batch_with_progress(
+    database: &Path,
+    batch_id: &str,
+    on_progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<UndoResult, TidyError> {
     let batch = db::batch_info_at(database, batch_id)?
         .ok_or_else(|| TidyError::other("files", "Batch not found or already rolled back"))?;
     if batch.status != "applied" && batch.status != "partial" {
@@ -651,6 +698,14 @@ pub fn undo_batch_with(database: &Path, batch_id: &str) -> Result<UndoResult, Ti
     let mut failed = 0usize;
     let mut folders_to_remove: BTreeSet<String> = BTreeSet::new();
 
+    let total: usize = movements
+        .iter()
+        .filter(|movement| movement.status == "applied")
+        .count();
+    if let Some(callback) = on_progress {
+        callback(0, total);
+    }
+
     for movement in &movements {
         if movement.status != "applied" {
             continue;
@@ -669,6 +724,9 @@ pub fn undo_batch_with(database: &Path, batch_id: &str) -> Result<UndoResult, Ti
             _ => failed += 1,
         }
         outcomes.push(outcome);
+        if let Some(callback) = on_progress {
+            callback(outcomes.len(), total);
+        }
     }
 
     let remaining_applied = db::count_moves_with_status(database, batch_id, "applied")?;
@@ -697,44 +755,120 @@ pub fn undo_batch_with(database: &Path, batch_id: &str) -> Result<UndoResult, Ti
     })
 }
 
-#[tauri::command(async)]
-pub fn undo_batch(app: AppHandle, batch_id: String) -> Result<UndoResult, String> {
-    let path = db::database_path(&app)?;
-    Ok(undo_batch_with(&path, &batch_id)?)
+#[tauri::command]
+pub async fn undo_batch(app: AppHandle, batch_id: String) -> Result<UndoResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = db::database_path(&app).map_err(String::from)?;
+        let total = db::batch_moves_with_status(&path, &batch_id)
+            .map(|moves| {
+                moves
+                    .iter()
+                    .filter(|movement| movement.status == "applied")
+                    .count()
+            })
+            .unwrap_or(0);
+        undo_batch_with_progress(
+            &path,
+            &batch_id,
+            Some(&|completed: usize, _total: usize| {
+                let _ = app.emit(
+                    "tidylocal://undo-progress",
+                    FileProgressEvent {
+                        completed,
+                        total,
+                        stage: "undo".to_string(),
+                    },
+                );
+            }),
+        )
+        .map_err(String::from)
+    })
+    .await
+    .map_err(|error| TidyError::other("files", format!("Undo task failed: {error}")))?
 }
 
-#[tauri::command(async)]
-pub fn get_history(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
-    Ok(db::history(&app)?)
+#[tauri::command]
+pub async fn get_history(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || db::history(&app).map_err(String::from))
+        .await
+        .map_err(|error| TidyError::other("files", format!("History task failed: {error}")))?
 }
 
-#[tauri::command(async)]
-pub fn get_database_path(app: AppHandle) -> Result<String, String> {
-    Ok(db::database_path(&app)?.to_string_lossy().into_owned())
+#[tauri::command]
+pub async fn get_database_path(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        db::database_path(&app)
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(String::from)
+    })
+    .await
+    .map_err(|error| {
+        TidyError::other("files", format!("Could not resolve database path: {error}"))
+    })?
 }
 
 /// Clear the local undo journal (batches + move entries). Only history rows
 /// are deleted — no file or folder on disk is touched, and the search index
 /// is preserved.
-#[tauri::command(async)]
-pub fn clear_history(app: AppHandle) -> Result<ClearHistoryResult, String> {
-    let path = db::database_path(&app)?;
-    Ok(db::clear_history_at(&path)?)
+#[tauri::command]
+pub async fn clear_history(app: AppHandle) -> Result<ClearHistoryResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = db::database_path(&app).map_err(String::from)?;
+        db::clear_history_at(&path).map_err(String::from)
+    })
+    .await
+    .map_err(|error| TidyError::other("files", format!("Clear task failed: {error}")))?
 }
 
 /// Move explicitly selected duplicate copies inside `root` to the OS Recycle
 /// Bin / Trash. Only regular non-symlink files strictly inside the approved
 /// folder are accepted.
-#[tauri::command(async)]
-pub fn move_duplicates_to_trash(root: String, paths: Vec<String>) -> Result<TrashResult, String> {
+#[tauri::command]
+pub async fn move_duplicates_to_trash(
+    app: AppHandle,
+    root: String,
+    paths: Vec<String>,
+) -> Result<TrashResult, String> {
     if root.trim().is_empty() {
         return Err(TidyError::other("files", "An approved source folder is required").into());
     }
+    let total = paths.len();
+    // Trash calls are blocking OS operations: keep them off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        move_duplicates_to_trash_inner(
+            root,
+            paths,
+            Some(&|completed: usize, _total: usize| {
+                let _ = app.emit(
+                    "tidylocal://trash-progress",
+                    FileProgressEvent {
+                        completed,
+                        total,
+                        stage: "trash".to_string(),
+                    },
+                );
+            }),
+        )
+        .map_err(String::from)
+    })
+    .await
+    .map_err(|error| TidyError::other("files", format!("Trash task failed: {error}")))?
+}
+
+fn move_duplicates_to_trash_inner(
+    root: String,
+    paths: Vec<String>,
+    on_progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<TrashResult, TidyError> {
     let canonical_root = util::canonical_approved_root(Path::new(&root))?;
     let mut moved = 0usize;
     let mut skipped = 0usize;
+    let total = paths.len();
 
-    for path in paths {
+    for (processed, path) in paths.into_iter().enumerate() {
+        if let Some(callback) = on_progress {
+            callback(processed + 1, total);
+        }
         let candidate = PathBuf::from(&path);
         let safe_candidate = match util::resolve_existing_within_root(&canonical_root, &candidate) {
             Ok(candidate) => candidate,
@@ -1181,12 +1315,13 @@ mod tests {
         let inside_missing = root.join("missing.pdf");
         fs::write(&outside_file, b"KEEP").unwrap();
 
-        let result = move_duplicates_to_trash(
+        let result = move_duplicates_to_trash_inner(
             root.to_string_lossy().into_owned(),
             vec![
                 inside_missing.to_string_lossy().into_owned(),
                 outside_file.to_string_lossy().into_owned(),
             ],
+            None,
         )
         .unwrap();
         assert_eq!(result.moved, 0);

@@ -331,26 +331,32 @@ where
     Ok(files)
 }
 
-#[tauri::command(async)]
-pub fn scan_directory(
+#[tauri::command]
+pub async fn scan_directory(
     app: AppHandle,
     path: String,
     options: ScanOptions,
 ) -> Result<Vec<FileMeta>, String> {
     reset_cancel();
-    Ok(scan_files_with_progress(
-        &path,
-        options,
-        Some(|progress: u32, stage: &str| {
-            let _ = app.emit(
-                "tidylocal://scan-progress",
-                ScanProgressEvent {
-                    progress,
-                    stage: stage.to_string(),
-                },
-            );
-        }),
-    )?)
+    // Walking and hashing are blocking I/O: keep them off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_files_with_progress(
+            &path,
+            options,
+            Some(move |progress: u32, stage: &str| {
+                let _ = app.emit(
+                    "tidylocal://scan-progress",
+                    ScanProgressEvent {
+                        progress,
+                        stage: stage.to_string(),
+                    },
+                );
+            }),
+        )
+        .map_err(String::from)
+    })
+    .await
+    .map_err(|error| TidyError::other("scan", format!("Scan task failed: {error}")))?
 }
 
 #[cfg(test)]

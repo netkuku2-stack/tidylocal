@@ -74,15 +74,22 @@ pub async fn search_files(
         }
     }
 
-    let mut response = indexer::search_at(
-        &db_path,
-        &query,
-        filter.as_deref().unwrap_or("all"),
-        limit.unwrap_or(20),
-        query_embedding.as_deref(),
-        model_used.as_deref(),
-        notice,
-    )?;
+    // FTS + similarity ranking are blocking database work: keep them off the
+    // async runtime so watch events and other tasks keep flowing.
+    let mut response = tauri::async_runtime::spawn_blocking(move || {
+        indexer::search_at(
+            &db_path,
+            &query,
+            filter.as_deref().unwrap_or("all"),
+            limit.unwrap_or(20),
+            query_embedding.as_deref(),
+            model_used.as_deref(),
+            notice,
+        )
+    })
+    .await
+    .map_err(|error| TidyError::other("search", format!("Search task failed: {error}")))?
+    .map_err(String::from)?;
     response.took_ms = started.elapsed().as_millis() as u64;
     Ok(response)
 }

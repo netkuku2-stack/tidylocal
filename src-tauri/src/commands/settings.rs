@@ -33,8 +33,7 @@ fn sanitized_settings_json(settings: &AppSettingsSnapshot) -> Result<String, Tid
 /// Missing fields are filled from defaults, so older databases keep working
 /// when a new setting is introduced. Legacy plaintext API keys are migrated to
 /// the OS keychain and removed from SQLite.
-#[tauri::command(async)]
-pub fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
+pub(crate) fn load_settings_inner(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
     let defaults = AppSettingsSnapshot::default();
     let raw = match db::get_setting(&app, SETTINGS_KEY) {
         Some(raw) => raw,
@@ -99,22 +98,39 @@ pub fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
     Ok(snapshot)
 }
 
-#[tauri::command(async)]
-pub fn save_settings(app: AppHandle, settings: AppSettingsSnapshot) -> Result<(), String> {
-    let json = sanitized_settings_json(&settings)?;
-    Ok(db::set_setting(&app, SETTINGS_KEY, &json)?)
+/// Command entry: settings and keychain reads are blocking I/O, so they run
+/// on the blocking thread pool instead of the async runtime workers.
+#[tauri::command]
+pub async fn load_settings(app: AppHandle) -> Result<AppSettingsSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || load_settings_inner(app))
+        .await
+        .map_err(|error| TidyError::other("settings", format!("Settings task failed: {error}")))?
+}
+
+#[tauri::command]
+pub async fn save_settings(app: AppHandle, settings: AppSettingsSnapshot) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let json = sanitized_settings_json(&settings)?;
+        db::set_setting(&app, SETTINGS_KEY, &json)?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| TidyError::other("settings", format!("Settings task failed: {error}")))?
 }
 
 /// Store a cloud API key in the OS keychain. Returns only a masked preview.
-#[tauri::command(async)]
-pub fn save_cloud_api_key(key: String) -> Result<CloudKeyStatus, String> {
-    secrets::store_cloud_api_key(&key)?;
-    Ok(secrets::key_status())
+#[tauri::command]
+pub async fn save_cloud_api_key(key: String) -> Result<CloudKeyStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        secrets::store_cloud_api_key(&key)?;
+        Ok(secrets::key_status())
+    })
+    .await
+    .map_err(|error| TidyError::other("settings", format!("Keychain task failed: {error}")))?
 }
 
 /// Export the user's custom rules as a portable community rule-pack JSON file.
-#[tauri::command(async)]
-pub fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String, String> {
+fn export_rule_pack_inner(path: String, rules: Vec<AnalysisRule>) -> Result<String, String> {
     let target = path.trim();
     if target.is_empty() {
         return Err(TidyError::other("rule_pack", "Choose where to save the rule pack").into());
@@ -146,10 +162,18 @@ pub fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String
     Ok(target.to_string())
 }
 
+/// Command entry: rule-pack export writes to the filesystem, so it runs on
+/// the blocking thread pool.
+#[tauri::command]
+pub async fn export_rule_pack(path: String, rules: Vec<AnalysisRule>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || export_rule_pack_inner(path, rules))
+        .await
+        .map_err(|error| TidyError::other("rule_pack", format!("Rule pack task failed: {error}")))?
+}
+
 /// Import a community rule pack. Every rule is validated before it is
 /// returned: destinations must be safe relative folders, patterns non-empty.
-#[tauri::command(async)]
-pub fn import_rule_pack(path: String) -> Result<RulePackImport, String> {
+fn import_rule_pack_inner(path: String) -> Result<RulePackImport, String> {
     let target = path.trim();
     if target.is_empty() {
         return Err(TidyError::other("rule_pack", "Choose a rule pack file to import").into());
@@ -242,14 +266,27 @@ pub fn import_rule_pack(path: String) -> Result<RulePackImport, String> {
     Ok(RulePackImport { rules, skipped })
 }
 
+/// Command entry: rule-pack import reads from the filesystem, so it runs on
+/// the blocking thread pool.
+#[tauri::command]
+pub async fn import_rule_pack(path: String) -> Result<RulePackImport, String> {
+    tauri::async_runtime::spawn_blocking(move || import_rule_pack_inner(path))
+        .await
+        .map_err(|error| TidyError::other("rule_pack", format!("Rule pack task failed: {error}")))?
+}
+
 /// Delete the cloud API key from the OS keychain.
-#[tauri::command(async)]
-pub fn clear_cloud_api_key() -> Result<CloudKeyStatus, String> {
-    secrets::delete_cloud_api_key()?;
-    Ok(CloudKeyStatus {
-        has_cloud_api_key: false,
-        cloud_api_key_masked: None,
+#[tauri::command]
+pub async fn clear_cloud_api_key() -> Result<CloudKeyStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        secrets::delete_cloud_api_key()?;
+        Ok(CloudKeyStatus {
+            has_cloud_api_key: false,
+            cloud_api_key_masked: None,
+        })
     })
+    .await
+    .map_err(|error| TidyError::other("settings", format!("Keychain task failed: {error}")))?
 }
 
 #[cfg(test)]
@@ -285,7 +322,7 @@ mod tests {
     fn exported_rule_pack_round_trips_through_import_with_validation() {
         let path = temp_json("roundtrip");
         let path_string = path.to_string_lossy().into_owned();
-        let saved = export_rule_pack(
+        let saved = export_rule_pack_inner(
             path_string.clone(),
             vec![
                 rule("Invoices", "*.pdf", "Documents/Invoices"),
@@ -303,7 +340,7 @@ mod tests {
         assert!(raw.get("exportedAt").and_then(Value::as_str).is_some());
         assert_eq!(raw["rules"].as_array().unwrap().len(), 2);
 
-        let imported = import_rule_pack(path_string).unwrap();
+        let imported = import_rule_pack_inner(path_string).unwrap();
         assert_eq!(imported.skipped, 0);
         assert_eq!(imported.rules.len(), 2);
         assert_eq!(imported.rules[0].name, "Invoices");
@@ -330,7 +367,7 @@ mod tests {
         ]);
         std::fs::write(&path, serde_json::to_string(&pack).unwrap()).unwrap();
 
-        let imported = import_rule_pack(path.to_string_lossy().into_owned()).unwrap();
+        let imported = import_rule_pack_inner(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(imported.rules.len(), 2);
         assert_eq!(imported.skipped, 5);
         assert_eq!(imported.rules[0].name, "Good");
@@ -344,20 +381,20 @@ mod tests {
 
     #[test]
     fn rule_pack_export_and_import_reject_bad_inputs() {
-        assert!(export_rule_pack("rule-pack.txt".into(), vec![]).is_err());
-        assert!(export_rule_pack("   ".into(), vec![]).is_err());
-        assert!(import_rule_pack("   ".into()).is_err());
+        assert!(export_rule_pack_inner("rule-pack.txt".into(), vec![]).is_err());
+        assert!(export_rule_pack_inner("   ".into(), vec![]).is_err());
+        assert!(import_rule_pack_inner("   ".into()).is_err());
 
         let missing = temp_json("missing");
-        assert!(import_rule_pack(missing.to_string_lossy().into_owned()).is_err());
+        assert!(import_rule_pack_inner(missing.to_string_lossy().into_owned()).is_err());
 
         let bad = temp_json("badjson");
         std::fs::write(&bad, "not json").unwrap();
-        assert!(import_rule_pack(bad.to_string_lossy().into_owned()).is_err());
+        assert!(import_rule_pack_inner(bad.to_string_lossy().into_owned()).is_err());
 
         let empty = temp_json("empty");
         std::fs::write(&empty, r#"{"rules": []}"#).unwrap();
-        let error = import_rule_pack(empty.to_string_lossy().into_owned()).unwrap_err();
+        let error = import_rule_pack_inner(empty.to_string_lossy().into_owned()).unwrap_err();
         assert!(error.contains("No valid rules"));
 
         let _ = std::fs::remove_file(&bad);

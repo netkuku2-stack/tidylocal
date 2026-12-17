@@ -11,8 +11,8 @@ use tauri::{
 
 use crate::{
     commands::{
-        settings::load_settings,
-        watch::{start_watch, stop_watch},
+        settings::load_settings_inner,
+        watch::{start_watch_inner, stop_watch_inner},
     },
     watch::WatchState,
 };
@@ -61,9 +61,9 @@ pub fn handle_shortcut(app: &AppHandle) {
 pub fn toggle_watch(app: &AppHandle) {
     let state = app.state::<WatchState>();
     if state.running.load(Ordering::SeqCst) {
-        let _ = stop_watch(app.clone());
-    } else if let Ok(settings) = load_settings(app.clone()) {
-        if let Err(error) = start_watch(app.clone(), settings) {
+        let _ = stop_watch_inner(app.clone());
+    } else if let Ok(settings) = load_settings_inner(app.clone()) {
+        if let Err(error) = start_watch_inner(app.clone(), settings) {
             tracing::warn!("Tray could not start watch mode: {error}");
         }
     }
