@@ -6,55 +6,66 @@
 
 use std::env;
 
+use crate::error::TidyError;
+
 const KEYCHAIN_SERVICE: &str = "io.github.netkuku2.tidylocal";
 const KEYCHAIN_ACCOUNT: &str = "cloud-api-key";
 /// Headless override for MCP/CLI usage.
 const ENV_VAR: &str = "TIDYLOCAL_CLOUD_API_KEY";
 
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
-        .map_err(|error| format!("OS keychain is unavailable: {error}"))
+fn entry() -> Result<keyring::Entry, TidyError> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(|error| {
+        TidyError::other(
+            "keychain",
+            format!("OS keychain is unavailable: {error}"),
+        )
+    })
 }
 
-pub fn store_cloud_api_key(key: &str) -> Result<(), String> {
+pub fn store_cloud_api_key(key: &str) -> Result<(), TidyError> {
     let trimmed = key.trim();
     if trimmed.is_empty() {
-        return Err("API key must not be empty".to_string());
+        return Err(TidyError::other("validation", "API key must not be empty"));
     }
     if trimmed.len() > 4096 {
-        return Err("API key is too long".to_string());
+        return Err(TidyError::other("validation", "API key is too long"));
     }
-    entry()?
-        .set_password(trimmed)
-        .map_err(|error| format!("Could not store API key in the OS keychain: {error}"))
+    entry()?.set_password(trimmed).map_err(|error| {
+        TidyError::other(
+            "keychain",
+            format!("Could not store API key in the OS keychain: {error}"),
+        )
+    })
 }
 
-pub fn load_cloud_api_key() -> Result<Option<String>, String> {
+pub fn load_cloud_api_key() -> Result<Option<String>, TidyError> {
     let entry = entry()?;
     match entry.get_password() {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
         Ok(_) => Ok(None),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(format!(
-            "Could not read API key from the OS keychain: {error}"
+        Err(error) => Err(TidyError::other(
+            "keychain",
+            format!("Could not read API key from the OS keychain: {error}"),
         )),
     }
 }
 
-pub fn delete_cloud_api_key() -> Result<(), String> {
+pub fn delete_cloud_api_key() -> Result<(), TidyError> {
     let entry = entry()?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(format!(
-            "Could not remove API key from the OS keychain: {error}"
+        Err(error) => Err(TidyError::other(
+            "keychain",
+            format!("Could not remove API key from the OS keychain: {error}"),
         )),
     }
 }
 
 /// Resolve the cloud API key for an outbound request. The environment
 /// variable exists for headless MCP/CLI runs; the desktop app uses the keychain.
-pub fn resolve_cloud_api_key() -> Result<Option<String>, String> {
+pub fn resolve_cloud_api_key() -> Result<Option<String>, TidyError> {
     if let Ok(value) = env::var(ENV_VAR) {
         let trimmed = value.trim();
         if !trimmed.is_empty() {

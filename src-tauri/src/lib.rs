@@ -4,6 +4,7 @@
 
 mod commands;
 mod db;
+mod error;
 mod extract;
 mod indexer;
 pub mod mcp;
