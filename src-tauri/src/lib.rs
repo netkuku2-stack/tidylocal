@@ -13,6 +13,7 @@ pub mod mcp;
 mod models;
 mod rules;
 mod secrets;
+mod similar;
 mod tray;
 mod util;
 mod watch;

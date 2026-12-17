@@ -34,6 +34,12 @@ export interface FileAnalysisItem {
   duplicateGroup: string | null;
   /** Path of the kept original; non-null only on the disposable copies. */
   duplicateOf: string | null;
+  /** Near-duplicate cluster id (dHash/SimHash); null when unique. */
+  similarGroup?: string | null;
+  /** Representative path of the similar cluster; review before trashing. */
+  similarOf?: string | null;
+  /** "image" (dHash) or "text" (SimHash). */
+  similarKind?: string | null;
   /** Extracted text snippet shown by the lightweight Peek popover. */
   contentPreview?: string | null;
   /** EXIF capture date (raw `YYYY:MM:DD HH:MM:SS`) when present. */
@@ -57,6 +63,14 @@ export interface FileMeta {
   thumbnailBase64: string | null;
   duplicateGroup: string | null;
   duplicateOf: string | null;
+  /** Near-duplicate fingerprint (16-hex dHash or SimHash). */
+  similarHash: string | null;
+  /** "image" (dHash) or "text" (SimHash); null when no fingerprint. */
+  similarKind: string | null;
+  /** Near-duplicate cluster id; null when unique. */
+  similarGroup: string | null;
+  /** Representative path of the similar cluster. */
+  similarOf: string | null;
   /** Raw EXIF DateTimeOriginal, e.g. `2026:03:15 10:22:31`. */
   exifDate: string | null;
   /** EXIF camera make/model, e.g. `Canon EOS R6`. */
@@ -93,6 +107,12 @@ export interface Suggestion {
   modifiedAt: string;
   duplicateGroup: string | null;
   duplicateOf: string | null;
+  /** Near-duplicate cluster id (dHash/SimHash); null when unique. */
+  similarGroup: string | null;
+  /** Representative path of the similar cluster. */
+  similarOf: string | null;
+  /** "image" (dHash) or "text" (SimHash). */
+  similarKind: string | null;
   contentPreview: string | null;
   exifDate: string | null;
   exifCamera: string | null;

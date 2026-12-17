@@ -103,6 +103,7 @@ interface AppStoreValue {
 
   files: FileAnalysisItem[];
   duplicateCount: number;
+  similarCount: number;
   selectedIds: Set<string>;
   selectedCount: number;
   allSelected: boolean;
@@ -393,6 +394,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const duplicateCount = files.filter((file) => file.duplicateOf).length;
+  const similarCount = files.filter((file) => file.similarOf).length;
 
   const trashDuplicates = useCallback(async () => {
     const copies = duplicateItems(files);
@@ -804,6 +806,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setSearchQuery,
       files,
       duplicateCount,
+      similarCount,
       selectedIds,
       selectedCount: selectedIds.size,
       allSelected,
@@ -850,6 +853,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       searchQuery,
       files,
       duplicateCount,
+      similarCount,
       selectedIds,
       allSelected,
       toggleFile,

@@ -21,6 +21,15 @@ pub struct FileMeta {
     pub duplicate_group: Option<String>,
     /// Path of the kept original when this file is a duplicate copy.
     pub duplicate_of: Option<String>,
+    /// Near-duplicate fingerprint: 16-hex dHash (images) or SimHash (text).
+    pub similar_hash: Option<String>,
+    /// Which hasher produced `similar_hash`: "image" or "text".
+    pub similar_kind: Option<String>,
+    /// Cluster id when visually/textually similar files exist in the scan.
+    pub similar_group: Option<String>,
+    /// Representative of the similar cluster (shortest path); non-null only
+    /// on the non-representative members.
+    pub similar_of: Option<String>,
     /// Raw EXIF DateTimeOriginal (`YYYY:MM:DD HH:MM:SS`) when present.
     pub exif_date: Option<String>,
     /// EXIF camera make/model when present.
@@ -78,6 +87,12 @@ pub struct Suggestion {
     pub modified_at: String,
     pub duplicate_group: Option<String>,
     pub duplicate_of: Option<String>,
+    /// Near-duplicate cluster id ("image" dHash / "text" SimHash).
+    pub similar_group: Option<String>,
+    /// Representative path of the similar cluster.
+    pub similar_of: Option<String>,
+    /// "image" | "text" — hasher used for the near-duplicate cluster.
+    pub similar_kind: Option<String>,
     /// Extracted text preview used by the lightweight Peek popover.
     pub content_preview: Option<String>,
     pub exif_date: Option<String>,

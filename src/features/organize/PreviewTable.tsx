@@ -151,6 +151,15 @@ export function PreviewTable() {
                             Duplicate
                           </Badge>
                         )}
+                        {!file.duplicateOf && file.similarOf && (
+                          <Badge
+                            tone="brand"
+                            icon={<ScanSearch size={9} />}
+                            title={`${file.similarKind === "image" ? "Visually" : "Textually"} similar to ${file.similarOf}`}
+                          >
+                            Similar
+                          </Badge>
+                        )}
                       </div>
                     </div>
 

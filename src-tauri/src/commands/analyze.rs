@@ -562,6 +562,10 @@ mod tests {
             thumbnail_base64: None,
             duplicate_group: None,
             duplicate_of: None,
+            similar_hash: None,
+            similar_kind: None,
+            similar_group: None,
+            similar_of: None,
             exif_date: None,
             exif_camera: None,
         }

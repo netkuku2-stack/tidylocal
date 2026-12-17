@@ -46,6 +46,7 @@ export function OrganizePage() {
     settings,
     isNative,
     duplicateCount,
+    similarCount,
     trashDuplicates,
   } = useApp();
 
@@ -82,6 +83,22 @@ export function OrganizePage() {
           <section className="tl-enter">
             <StepLabel step="02">Detected files</StepLabel>
             <CategorySummaryBar />
+          </section>
+        )}
+
+        {similarCount > 0 && (
+          <section className="tl-enter flex items-center gap-2.5 rounded-xl border border-brand/30 bg-brand-dim/40 px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <div>
+                <p className="text-[12.5px] font-medium text-ink">
+                  {similarCount} near-duplicate file{similarCount === 1 ? "" : "s"} found
+                </p>
+                <p className="mt-0.5 text-[10.5px] text-ink-3">
+                  Detected with perceptual hashing (images) and SimHash (text). Nothing is moved
+                  automatically — review the Similar badges and select explicitly.
+                </p>
+              </div>
+            </div>
           </section>
         )}
 

@@ -348,17 +348,23 @@ pub fn extract_text_with_limit(path: &Path, extension: &str, limit: usize) -> Op
 }
 
 /// Resized JPEG thumbnail encoded as base64 for Ollama vision models.
-pub fn make_thumbnail(path: &Path) -> Option<String> {
+/// Thumbnail plus the 64-bit difference hash of the same decoded image, so
+/// the near-duplicate detector reuses the decode that the thumbnail already
+/// paid for instead of re-reading the file.
+pub fn make_thumbnail_with_hash(path: &Path) -> Option<(String, u64)> {
     if !within_parse_limit(path) {
         return None;
     }
     let decoded = image::open(path).ok()?;
     let thumbnail = decoded.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
+    let rgb = thumbnail.to_rgb8();
+    let hash = crate::similar::dhash64_from_rgb8(rgb.as_raw(), rgb.width(), rgb.height());
     let mut buffer = Vec::new();
     thumbnail
         .write_to(&mut Cursor::new(&mut buffer), ImageOutputFormat::Jpeg(72))
         .ok()?;
-    Some(base64::engine::general_purpose::STANDARD.encode(buffer))
+    let encoded = base64::engine::general_purpose::STANDARD.encode(buffer);
+    Some((encoded, hash))
 }
 
 #[cfg(test)]
@@ -409,7 +415,7 @@ mod tests {
         file.set_len(MAX_PARSE_FILE_BYTES + 1).unwrap();
         assert!(!within_parse_limit(&path));
         assert!(extract_pdf(&path, PREVIEW_LIMIT).is_none());
-        assert!(make_thumbnail(&path).is_none());
+        assert!(make_thumbnail_with_hash(&path).is_none());
         let _ = fs::remove_file(&path);
     }
 

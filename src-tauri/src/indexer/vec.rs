@@ -42,10 +42,9 @@ pub(crate) fn register_vec_extension() {
                 *mut *mut std::os::raw::c_char,
                 *const rusqlite::ffi::sqlite3_api_routines,
             ) -> std::os::raw::c_int;
-            rusqlite::ffi::sqlite3_auto_extension(Some(
-                std::mem::transmute::<*const (), VecInit>(sqlite_vec::sqlite3_vec_init
-                    as *const ()),
-            ));
+            rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute::<*const (), VecInit>(
+                sqlite_vec::sqlite3_vec_init as *const (),
+            )));
         })
         .is_ok()
     });

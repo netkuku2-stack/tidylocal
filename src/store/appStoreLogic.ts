@@ -68,6 +68,9 @@ export function historyBatchFromRecord(record: HistoryRecord): HistoryBatch {
       modifiedAt: entry.movedAt,
       duplicateGroup: null,
       duplicateOf: null,
+      similarGroup: null,
+      similarOf: null,
+      similarKind: null,
     })),
   };
 }
@@ -156,6 +159,9 @@ export function itemsFromSuggestions(suggestions: readonly Suggestion[]): FileAn
     modifiedAt: suggestion.modifiedAt,
     duplicateGroup: suggestion.duplicateGroup ?? null,
     duplicateOf: suggestion.duplicateOf ?? null,
+    similarGroup: suggestion.similarGroup ?? null,
+    similarOf: suggestion.similarOf ?? null,
+    similarKind: suggestion.similarKind ?? null,
     contentPreview: suggestion.contentPreview ?? null,
     exifDate: suggestion.exifDate ?? null,
     exifCamera: suggestion.exifCamera ?? null,

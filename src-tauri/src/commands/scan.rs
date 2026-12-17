@@ -40,7 +40,7 @@ pub fn cancel_operation() {
 
 use crate::{
     error::TidyError,
-    extract::{category_for_extension, extract_text, make_thumbnail, read_exif},
+    extract::{category_for_extension, extract_text, make_thumbnail_with_hash, read_exif},
     models::{FileMeta, ScanOptions, ScanProgressEvent},
 };
 
@@ -169,10 +169,30 @@ pub(crate) fn describe_file(
         None
     };
 
-    let thumbnail_base64 = if include_thumbnails && category == "image" {
-        make_thumbnail(file_path)
+    let thumbnail_and_hash = if include_thumbnails && category == "image" {
+        make_thumbnail_with_hash(file_path)
     } else {
         None
+    };
+    let (thumbnail_base64, image_hash) = match thumbnail_and_hash {
+        Some((encoded, hash)) => (Some(encoded), Some(hash)),
+        None => (None, None),
+    };
+
+    // Near-duplicate fingerprint. Images reuse the thumbnail's decode (dHash
+    // on the thumbnail pixels); text uses SimHash over the extracted preview.
+    // Both are stored as 16-hex strings for the UI.
+    let (similar_hash, similar_kind) = match image_hash {
+        Some(hash) => (Some(format!("{hash:016x}")), Some("image".to_string())),
+        None => {
+            let text_hash = content_preview
+                .as_deref()
+                .map(crate::similar::simhash64)
+                .filter(|hash| *hash != 0)
+                .map(|hash| format!("{hash:016x}"));
+            let kind = text_hash.as_ref().map(|_| "text".to_string());
+            (text_hash, kind)
+        }
     };
 
     // EXIF is read once during scanning; Tier 1 and the MCP preview both reuse
@@ -191,6 +211,10 @@ pub(crate) fn describe_file(
         thumbnail_base64,
         duplicate_group: None,
         duplicate_of: None,
+        similar_hash,
+        similar_kind,
+        similar_group: None,
+        similar_of: None,
         exif_date: exif.as_ref().and_then(|info| info.date.clone()),
         exif_camera: exif.and_then(|info| info.camera),
     })
@@ -320,6 +344,7 @@ where
         report(92, "Detecting exact duplicates");
     }
     mark_duplicates(&mut files);
+    crate::similar::mark_similar(&mut files);
     if is_cancelled() {
         return Err(TidyError::Cancelled);
     }

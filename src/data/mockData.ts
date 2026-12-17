@@ -199,6 +199,9 @@ const RAW_FILES: MockFileSeed[] = [
 export const MOCK_FILES: FileAnalysisItem[] = RAW_FILES.map((file) => ({
   duplicateGroup: null,
   duplicateOf: null,
+  similarGroup: null,
+  similarOf: null,
+  similarKind: null,
   contentPreview: file.reason || null,
   exifDate: null,
   exifCamera: null,
