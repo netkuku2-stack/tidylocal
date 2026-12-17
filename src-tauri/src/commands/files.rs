@@ -16,6 +16,7 @@ use tauri::AppHandle;
 
 use crate::{
     db::{self, RecordedMove, StoredMove},
+    error::TidyError,
     models::{
         ApplyChange, ApplyOutcome, ApplyResult, ClearHistoryResult, HistoryRecord, TrashResult,
         UndoOutcome, UndoResult,
@@ -24,7 +25,7 @@ use crate::{
 };
 
 /// Returns folders this operation created, deepest first, for undo cleanup.
-fn create_dirs_tracking(directory: &Path) -> Result<Vec<String>, String> {
+fn create_dirs_tracking(directory: &Path) -> Result<Vec<String>, TidyError> {
     if directory.as_os_str().is_empty() {
         return Ok(Vec::new());
     }
@@ -39,8 +40,9 @@ fn create_dirs_tracking(directory: &Path) -> Result<Vec<String>, String> {
         cursor = path.parent();
     }
 
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("Could not create target folder: {error}"))?;
+    fs::create_dir_all(directory).map_err(|error| {
+        TidyError::other("files", format!("Could not create target folder: {error}"))
+    })?;
     Ok(missing
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
@@ -65,52 +67,66 @@ fn is_cross_device(error: &std::io::Error) -> bool {
 /// Cross-volume move: copy to a temporary sibling file, verify the exact byte
 /// size, flush it, publish without overwriting an existing destination, and
 /// only then remove the source. Cleans up its temporary file on every failure.
-pub(crate) fn copy_verify_publish(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_verify_publish(from: &Path, to: &Path) -> Result<(), TidyError> {
     if fs::symlink_metadata(to).is_ok() {
-        return Err(format!("Destination already exists: {}", to.display()));
+        return Err(TidyError::other(
+            "files",
+            format!("Destination already exists: {}", to.display()),
+        ));
     }
     let parent = to
         .parent()
-        .ok_or_else(|| "Destination has no parent folder".to_string())?;
+        .ok_or_else(|| TidyError::other("files", "Destination has no parent folder"))?;
     let file_name = to
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| "Destination has no file name".to_string())?;
+        .ok_or_else(|| TidyError::other("files", "Destination has no file name"))?;
     let temporary = parent.join(format!(
         ".{}.{}.tidylocal.tmp",
         file_name,
         uuid::Uuid::new_v4()
     ));
 
-    let result = (|| -> Result<(), String> {
-        let metadata = fs::metadata(from)
-            .map_err(|error| format!("Could not read source metadata: {error}"))?;
+    let result = (|| -> Result<(), TidyError> {
+        let metadata = fs::metadata(from).map_err(|error| {
+            TidyError::other("files", format!("Could not read source metadata: {error}"))
+        })?;
         let expected_size = metadata.len();
 
-        let mut source =
-            fs::File::open(from).map_err(|error| format!("Could not open source file: {error}"))?;
+        let mut source = fs::File::open(from).map_err(|error| {
+            TidyError::other("files", format!("Could not open source file: {error}"))
+        })?;
         let mut temp = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)
-            .map_err(|error| format!("Could not create temporary copy: {error}"))?;
+            .map_err(|error| {
+                TidyError::other("files", format!("Could not create temporary copy: {error}"))
+            })?;
         let copied = std::io::copy(&mut source, &mut temp)
-            .map_err(|error| format!("Could not copy file: {error}"))?;
+            .map_err(|error| TidyError::other("files", format!("Could not copy file: {error}")))?;
         if copied != expected_size {
-            return Err(format!(
-                "Copy size mismatch: expected {expected_size} bytes, copied {copied}"
+            return Err(TidyError::other(
+                "files",
+                format!("Copy size mismatch: expected {expected_size} bytes, copied {copied}"),
             ));
         }
-        temp.sync_all()
-            .map_err(|error| format!("Could not flush temporary copy: {error}"))?;
+        temp.sync_all().map_err(|error| {
+            TidyError::other("files", format!("Could not flush temporary copy: {error}"))
+        })?;
         drop(temp);
 
         let written = fs::metadata(&temporary)
-            .map_err(|error| format!("Could not verify temporary copy: {error}"))?
+            .map_err(|error| {
+                TidyError::other("files", format!("Could not verify temporary copy: {error}"))
+            })?
             .len();
         if written != expected_size {
-            return Err(format!(
-                "Temporary copy size mismatch: expected {expected_size} bytes, found {written}"
+            return Err(TidyError::other(
+                "files",
+                format!(
+                    "Temporary copy size mismatch: expected {expected_size} bytes, found {written}"
+                ),
             ));
         }
 
@@ -122,14 +138,21 @@ pub(crate) fn copy_verify_publish(from: &Path, to: &Path) -> Result<(), String> 
                 let _ = fs::remove_file(&temporary);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                return Err(format!("Destination already exists: {}", to.display()));
+                return Err(TidyError::other(
+                    "files",
+                    format!("Destination already exists: {}", to.display()),
+                ));
             }
             Err(_) => {
                 if fs::symlink_metadata(to).is_ok() {
-                    return Err(format!("Destination already exists: {}", to.display()));
+                    return Err(TidyError::other(
+                        "files",
+                        format!("Destination already exists: {}", to.display()),
+                    ));
                 }
-                fs::rename(&temporary, to)
-                    .map_err(|error| format!("Could not publish copied file: {error}"))?;
+                fs::rename(&temporary, to).map_err(|error| {
+                    TidyError::other("files", format!("Could not publish copied file: {error}"))
+                })?;
             }
         }
 
@@ -143,7 +166,10 @@ pub(crate) fn copy_verify_publish(from: &Path, to: &Path) -> Result<(), String> 
         // Remove the source only after the destination is published and flushed.
         if let Err(error) = fs::remove_file(from) {
             let _ = fs::remove_file(to);
-            return Err(format!("Could not remove source file after copy: {error}"));
+            return Err(TidyError::other(
+                "files",
+                format!("Could not remove source file after copy: {error}"),
+            ));
         }
         Ok(())
     })();
@@ -154,15 +180,21 @@ pub(crate) fn copy_verify_publish(from: &Path, to: &Path) -> Result<(), String> 
     result
 }
 
-fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+fn move_file(from: &Path, to: &Path) -> Result<(), TidyError> {
     // Never clobber an existing destination (Unix rename would silently overwrite).
     if fs::symlink_metadata(to).is_ok() {
-        return Err(format!("Destination already exists: {}", to.display()));
+        return Err(TidyError::other(
+            "files",
+            format!("Destination already exists: {}", to.display()),
+        ));
     }
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(error) if is_cross_device(&error) => copy_verify_publish(from, to),
-        Err(error) => Err(format!("Could not move file: {error}")),
+        Err(error) => Err(TidyError::other(
+            "files",
+            format!("Could not move file: {error}"),
+        )),
     }
 }
 
@@ -188,12 +220,12 @@ pub fn apply_changes_with(
     batch_id: String,
     changes: Vec<ApplyChange>,
     model: String,
-) -> Result<ApplyResult, String> {
+) -> Result<ApplyResult, TidyError> {
     if changes.is_empty() {
-        return Err("No changes were selected".to_string());
+        return Err(TidyError::other("files", "No changes were selected"));
     }
     if batch_id.trim().is_empty() {
-        return Err("Batch id is required".to_string());
+        return Err(TidyError::other("files", "Batch id is required"));
     }
 
     let canonical_root = util::canonical_approved_root(approved_root)?;
@@ -311,7 +343,10 @@ pub fn apply_changes_with(
                 outcomes,
             });
         }
-        return Err("None of the selected files could be moved".to_string());
+        return Err(TidyError::other(
+            "files",
+            "None of the selected files could be moved",
+        ));
     }
 
     // Journal the whole batch as pending BEFORE touching the filesystem.
@@ -388,7 +423,10 @@ pub fn apply_changes_with(
         if let Some(database_path) = database {
             let _ = db::finalize_batch(database_path, &batch_id, "failed", 0);
         }
-        return Err("None of the selected files could be moved".to_string());
+        return Err(TidyError::other(
+            "files",
+            "None of the selected files could be moved",
+        ));
     }
 
     let status = match database {
@@ -435,10 +473,16 @@ pub fn apply_changes(
     model: String,
 ) -> Result<ApplyResult, String> {
     if root.trim().is_empty() {
-        return Err("An approved source folder is required".to_string());
+        return Err(TidyError::other("files", "An approved source folder is required").into());
     }
     let path = db::database_path(&app)?;
-    apply_changes_with(Some(&path), Path::new(&root), batch_id, changes, model)
+    Ok(apply_changes_with(
+        Some(&path),
+        Path::new(&root),
+        batch_id,
+        changes,
+        model,
+    )?)
 }
 
 fn remove_empty_tracked_folders(canonical_root: &Path, folders: &BTreeSet<String>) -> usize {
@@ -581,15 +625,23 @@ fn restore_one(
 /// Undo a batch from an explicit database path. Returns per-file outcomes and
 /// updates both move rows and the batch status accurately, enabling retries
 /// after conflicts are resolved.
-pub fn undo_batch_with(database: &Path, batch_id: &str) -> Result<UndoResult, String> {
+pub fn undo_batch_with(database: &Path, batch_id: &str) -> Result<UndoResult, TidyError> {
     let batch = db::batch_info_at(database, batch_id)?
-        .ok_or_else(|| "Batch not found or already rolled back".to_string())?;
+        .ok_or_else(|| TidyError::other("files", "Batch not found or already rolled back"))?;
     if batch.status != "applied" && batch.status != "partial" {
-        return Err("Batch not found or already rolled back".to_string());
+        return Err(TidyError::other(
+            "files",
+            "Batch not found or already rolled back",
+        ));
     }
 
-    let canonical_root = util::canonical_approved_root(Path::new(&batch.source_folder))
-        .map_err(|error| format!("Source folder is no longer available: {error}"))?;
+    let canonical_root =
+        util::canonical_approved_root(Path::new(&batch.source_folder)).map_err(|error| {
+            TidyError::other(
+                "files",
+                format!("Source folder is no longer available: {error}"),
+            )
+        })?;
     let movements = db::batch_moves_with_status(database, batch_id)?;
 
     let mut outcomes: Vec<UndoOutcome> = Vec::new();
@@ -648,7 +700,7 @@ pub fn undo_batch_with(database: &Path, batch_id: &str) -> Result<UndoResult, St
 #[tauri::command(async)]
 pub fn undo_batch(app: AppHandle, batch_id: String) -> Result<UndoResult, String> {
     let path = db::database_path(&app)?;
-    undo_batch_with(&path, &batch_id)
+    Ok(undo_batch_with(&path, &batch_id)?)
 }
 
 #[tauri::command(async)]
@@ -676,7 +728,7 @@ pub fn clear_history(app: AppHandle) -> Result<ClearHistoryResult, String> {
 #[tauri::command(async)]
 pub fn move_duplicates_to_trash(root: String, paths: Vec<String>) -> Result<TrashResult, String> {
     if root.trim().is_empty() {
-        return Err("An approved source folder is required".to_string());
+        return Err(TidyError::other("files", "An approved source folder is required").into());
     }
     let canonical_root = util::canonical_approved_root(Path::new(&root))?;
     let mut moved = 0usize;
@@ -944,7 +996,7 @@ mod tests {
         let second = root.join("second.txt");
         fs::write(&second, b"new-data").unwrap();
         let error = copy_verify_publish(&second, &destination).unwrap_err();
-        assert!(error.contains("already exists"));
+        assert!(error.to_string().contains("already exists"));
         assert_eq!(fs::read(&destination).unwrap(), b"payload-bytes");
         assert!(second.exists());
 
