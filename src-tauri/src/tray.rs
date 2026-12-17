@@ -71,13 +71,7 @@ pub fn toggle_watch(app: &AppHandle) {
 
 pub fn setup_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let open_item = MenuItem::with_id(app, "tray-open", "Open TidyLocal", true, None::<&str>)?;
-    let watch_item = MenuItem::with_id(
-        app,
-        "tray-watch",
-        "Toggle Watch Mode",
-        true,
-        None::<&str>,
-    )?;
+    let watch_item = MenuItem::with_id(app, "tray-watch", "Toggle Watch Mode", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "tray-quit", "Quit TidyLocal", true, None::<&str>)?;
     let menu = MenuBuilder::new(app)
         .items(&[&open_item, &watch_item, &quit_item])

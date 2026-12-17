@@ -16,10 +16,7 @@ pub enum TidyError {
     Mcp(String),
     PathEscape(String),
     Cancelled,
-    Other {
-        code: &'static str,
-        message: String,
-    },
+    Other { code: &'static str, message: String },
 }
 
 impl TidyError {

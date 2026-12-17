@@ -15,10 +15,7 @@ const ENV_VAR: &str = "TIDYLOCAL_CLOUD_API_KEY";
 
 fn entry() -> Result<keyring::Entry, TidyError> {
     keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(|error| {
-        TidyError::other(
-            "keychain",
-            format!("OS keychain is unavailable: {error}"),
-        )
+        TidyError::other("keychain", format!("OS keychain is unavailable: {error}"))
     })
 }
 
