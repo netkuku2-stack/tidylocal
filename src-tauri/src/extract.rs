@@ -433,13 +433,16 @@ mod tests {
             let file = fs::File::create(&path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
             writer
-                .start_file("xl/sharedStrings.xml", zip::write::FileOptions::default())
+                .start_file(
+                    "xl/sharedStrings.xml",
+                    zip::write::FileOptions::<()>::default(),
+                )
                 .unwrap();
             writer.write_all(shared.as_bytes()).unwrap();
             writer
                 .start_file(
                     "xl/worksheets/sheet1.xml",
-                    zip::write::FileOptions::default(),
+                    zip::write::FileOptions::<()>::default(),
                 )
                 .unwrap();
             writer.write_all(sheet.as_bytes()).unwrap();
@@ -480,7 +483,7 @@ mod tests {
             let file = fs::File::create(&path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
             writer
-                .start_file("content.xml", zip::write::FileOptions::default())
+                .start_file("content.xml", zip::write::FileOptions::<()>::default())
                 .unwrap();
             writer.write_all(content.as_bytes()).unwrap();
             writer.finish().unwrap();

@@ -3,6 +3,7 @@ name = "tidylocal"
 version = "0.2.2"
 description = "TidyLocal - a private, local-first AI file organizer"
 authors = ["Ermiyas Chane <ermiyaschane@outlook.com>"]
+license = "MIT"
 edition = "2021"
 rust-version = "1.94"
 
@@ -28,8 +29,8 @@ regex = "1"
 
 # Directory walking and content extraction
 walkdir = "2"
-lopdf = "0.32"
-zip = "0.6"
+lopdf = "0.42"
+zip = "9"
 image = { version = "0.24", default-features = false, features = ["jpeg", "png", "webp"] }
 base64 = "0.22"
 
@@ -37,7 +38,7 @@ base64 = "0.22"
 kamadak-exif = "0.6"
 
 # Local history database (bundled SQLite avoids a system dependency on Windows)
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # OS keychain storage for the optional cloud API key (Windows Credential
 # Manager / macOS Keychain / Linux Secret Service)

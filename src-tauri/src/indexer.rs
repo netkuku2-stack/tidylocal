@@ -1570,7 +1570,10 @@ mod tests {
             let file = File::create(&xlsx_path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
             writer
-                .start_file("xl/sharedStrings.xml", zip::write::FileOptions::default())
+                .start_file(
+                    "xl/sharedStrings.xml",
+                    zip::write::FileOptions::<()>::default(),
+                )
                 .unwrap();
             writer
                 .write_all(
