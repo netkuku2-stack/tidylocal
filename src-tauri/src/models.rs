@@ -369,6 +369,8 @@ pub struct SearchResponse {
     pub semantic_matches: usize,
     /// True when a query embedding was produced and semantic ranking ran.
     pub semantic_available: bool,
+    /// True when a local LLM rerank reordered the fused results.
+    pub reranked: bool,
     pub embedding_model: Option<String>,
     pub took_ms: u64,
     /// Graceful-degradation explanation shown when semantic search is skipped.
@@ -389,6 +391,8 @@ pub struct IndexReport {
     pub removed: usize,
     /// Embeddings generated during this run.
     pub embedded: usize,
+    /// Chunk-level embeddings generated during this run.
+    pub chunk_embedded: usize,
     pub embedding_error: Option<String>,
     /// Files currently indexed under `root`.
     pub total_files: usize,

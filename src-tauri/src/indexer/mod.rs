@@ -8,6 +8,7 @@
 //! similarity in Rust. When Ollama is unreachable, search degrades gracefully
 //! to FTS5 keyword results only — it never fails and never leaves the machine.
 
+mod chunk;
 mod embed;
 mod prune;
 mod run;
@@ -16,6 +17,7 @@ mod search;
 mod text;
 mod walk;
 
+pub(crate) use chunk::ensure_chunk_schema;
 pub(crate) use embed::*;
 pub(crate) use run::*;
 pub(crate) use schema::*;
@@ -883,5 +885,76 @@ mod tests {
         );
         drop(connection);
         cleanup_index("mixed", &root, &db);
+    }
+
+    #[test]
+    fn chunk_semantic_search_prefers_best_passage_with_file_fallback() {
+        let db = temp_index_path("chunk-search");
+        let connection = open_at(&db).unwrap();
+        connection
+            .execute(
+                "INSERT INTO indexed_files (path, name, category, extension, size, modified_at, sha256, extracted_text, indexed_at) \
+                 VALUES ('/r/garden.txt', 'garden.txt', 'document', 'txt', 10, 'm', 'h1', 'garden text', 't')",
+                [],
+            )
+            .unwrap();
+        let garden_id = connection.last_insert_rowid();
+        connection
+            .execute(
+                "INSERT INTO indexed_files (path, name, category, extension, size, modified_at, sha256, extracted_text, indexed_at) \
+                 VALUES ('/r/acrobat.txt', 'acrobat.txt', 'document', 'txt', 10, 'm', 'h2', 'acme invoice text', 't')",
+                [],
+            )
+            .unwrap();
+        let acrobat_id = connection.last_insert_rowid();
+
+        let model = "test-model";
+        let insert_chunk = |file_id: i64, index: i64, blob: &[u8]| {
+            connection
+                .execute(
+                    "INSERT INTO indexed_chunks (file_id, chunk_index, text, embedding_blob, embedding_model) \
+                     VALUES (?1, ?2, 'chunk', ?3, ?4)",
+                    params![file_id, index, blob, model],
+                )
+                .unwrap();
+        };
+
+        // garden.txt: one chunk clearly about gardens; acrobat.txt: mixed
+        // chunks where only one is garden-adjacent (partial match below the
+        // file-level exact one).
+        insert_chunk(garden_id, 0, &encode_embedding(&[0.0, 1.0, 0.0]));
+        insert_chunk(acrobat_id, 0, &encode_embedding(&[1.0, 0.0, 0.0]));
+        insert_chunk(acrobat_id, 1, &encode_embedding(&[0.6, 0.8, 0.0]));
+
+        let query = [0.0_f32, 1.0, 0.0];
+        let chunk_hits =
+            chunk_semantic_search(&connection, &query, "all", Some(model), 10).unwrap();
+        assert_eq!(chunk_hits.len(), 2, "both files have scored chunks");
+        assert_eq!(chunk_hits[0].0, garden_id, "exact garden chunk ranks first");
+        assert!((chunk_hits[0].1 - 1.0).abs() < 1e-6);
+
+        // Files without any chunk embedding for the model fall back to the
+        // file-level embedding path.
+        connection
+            .execute(
+                "INSERT INTO indexed_files (path, name, category, extension, size, modified_at, sha256, extracted_text, embedding_blob, embedding_model, indexed_at) \
+                 VALUES ('/r/legacy.txt', 'legacy.txt', 'document', 'txt', 10, 'm', 'h3', 'legacy garden notes', ?1, ?2, 't')",
+                params![encode_embedding(&[0.0, 1.0, 0.0]), model],
+            )
+            .unwrap();
+        let legacy_id = connection.last_insert_rowid();
+        let fallback =
+            file_semantic_search_fallback(&connection, &query, "all", Some(model), 10).unwrap();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].0, legacy_id);
+
+        let merged = merge_semantic_hits(chunk_hits, fallback);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].0, garden_id);
+        assert_eq!(merged[1].0, legacy_id);
+        assert_eq!(merged[2].0, acrobat_id);
+
+        drop(connection);
+        cleanup_index("chunk-search", std::path::Path::new("/r"), &db);
     }
 }

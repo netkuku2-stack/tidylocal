@@ -167,29 +167,31 @@ pub(crate) fn keyword_search(
     Ok(hits)
 }
 
-pub(crate) fn semantic_search(
+/// Best-passage semantic search over chunk-level embeddings: each file scores
+/// by its most similar chunk, so a query matching one paragraph outranks a
+/// file whose overall text is only vaguely similar.
+pub(crate) fn chunk_semantic_search(
     connection: &Connection,
     query_vector: &[f32],
     filter: &str,
-    limit: usize,
     embedding_model: Option<&str>,
+    limit: usize,
 ) -> Result<Vec<(i64, f32)>, TidyError> {
     if query_vector.is_empty() {
         return Ok(Vec::new());
     }
-    // Vectors from different embedding models are not comparable: only compare
-    // against blobs produced by the model that embedded the query.
     let mut statement = connection
         .prepare(
-            "SELECT id, embedding_blob FROM indexed_files
-             WHERE embedding_blob IS NOT NULL
-               AND (?1 = 'all' OR category = ?1)
-               AND (?2 IS NULL OR embedding_model = ?2)",
+            "SELECT f.id, c.embedding_blob FROM indexed_chunks c
+             JOIN indexed_files f ON f.id = c.file_id
+             WHERE c.embedding_blob IS NOT NULL
+               AND (?1 = 'all' OR f.category = ?1)
+               AND (?2 IS NULL OR c.embedding_model = ?2)",
         )
         .map_err(|error| {
             TidyError::other(
                 "index",
-                format!("Could not prepare semantic search: {error}"),
+                format!("Could not prepare chunk semantic search: {error}"),
             )
         })?;
     let rows = statement
@@ -197,7 +199,77 @@ pub(crate) fn semantic_search(
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
         .map_err(|error| {
-            TidyError::other("index", format!("Could not run semantic search: {error}"))
+            TidyError::other(
+                "index",
+                format!("Could not run chunk semantic search: {error}"),
+            )
+        })?;
+
+    let mut best: HashMap<i64, f32> = HashMap::new();
+    for row in rows {
+        let (file_id, blob) = row.map_err(|error| {
+            TidyError::other("index", format!("Could not read chunk embedding: {error}"))
+        })?;
+        let vector = decode_embedding(&blob);
+        let similarity = cosine_similarity(query_vector, &vector);
+        if similarity < MIN_SEMANTIC_SIMILARITY {
+            continue;
+        }
+        let slot = best.entry(file_id).or_insert(similarity);
+        if similarity > *slot {
+            *slot = similarity;
+        }
+    }
+    let mut scored: Vec<(i64, f32)> = best.into_iter().collect();
+    scored.sort_by(|left, right| {
+        right
+            .1
+            .partial_cmp(&left.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    scored.truncate(limit);
+    Ok(scored)
+}
+
+/// File-level semantic search restricted to files that have *no* chunk
+/// embedding for the query model — the offline fallback for freshly indexed
+/// or partially embedded files. Keeps the single-embedding path alive.
+pub(crate) fn file_semantic_search_fallback(
+    connection: &Connection,
+    query_vector: &[f32],
+    filter: &str,
+    embedding_model: Option<&str>,
+    limit: usize,
+) -> Result<Vec<(i64, f32)>, TidyError> {
+    if query_vector.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT id, embedding_blob FROM indexed_files f
+             WHERE embedding_blob IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM indexed_chunks c
+                 WHERE c.file_id = f.id
+                   AND c.embedding_blob IS NOT NULL
+                   AND (?2 IS NULL OR c.embedding_model = ?2)
+               )
+               AND (?1 = 'all' OR category = ?1)
+               AND (?2 IS NULL OR embedding_model = ?2)",
+        )
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not prepare semantic fallback: {error}"),
+            )
+        })?;
+    let rows = statement
+        .query_map(params![filter, embedding_model], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not run semantic fallback: {error}"))
         })?;
 
     let mut scored: Vec<(i64, f32)> = Vec::new();
@@ -220,6 +292,30 @@ pub(crate) fn semantic_search(
     });
     scored.truncate(limit);
     Ok(scored)
+}
+
+/// Merges chunk-derived and file-fallback semantic candidates (ids cannot
+/// overlap by construction, but fusion is defensive) and keeps the top hits.
+pub(crate) fn merge_semantic_hits(
+    chunk_hits: Vec<(i64, f32)>,
+    fallback_hits: Vec<(i64, f32)>,
+) -> Vec<(i64, f32)> {
+    let mut merged: HashMap<i64, f32> = chunk_hits.into_iter().collect();
+    for (id, score) in fallback_hits {
+        let slot = merged.entry(id).or_insert(score);
+        if score > *slot {
+            *slot = score;
+        }
+    }
+    let mut scored: Vec<(i64, f32)> = merged.into_iter().collect();
+    scored.sort_by(|left, right| {
+        right
+            .1
+            .partial_cmp(&left.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    scored
 }
 
 pub(crate) fn load_indexed_row(
@@ -282,6 +378,7 @@ pub(crate) fn search_at(
             keyword_matches: 0,
             semantic_matches: 0,
             semantic_available: query_embedding.is_some(),
+            reranked: false,
             embedding_model: embedding_model.map(str::to_string),
             took_ms: started.elapsed().as_millis() as u64,
             notice: None,
@@ -295,13 +392,25 @@ pub(crate) fn search_at(
         keyword_search(&connection, &fts_query, filter, KEYWORD_CANDIDATES)?
     };
     let semantic_hits = match query_embedding {
-        Some(vector) => semantic_search(
-            &connection,
-            vector,
-            filter,
-            SEMANTIC_CANDIDATES,
-            embedding_model,
-        )?,
+        Some(vector) => {
+            // Chunk-level first (best passage per file), file-level fallback
+            // for files whose chunks are not embedded yet.
+            let chunk_hits = chunk_semantic_search(
+                &connection,
+                vector,
+                filter,
+                embedding_model,
+                SEMANTIC_CANDIDATES,
+            )?;
+            let fallback_hits = file_semantic_search_fallback(
+                &connection,
+                vector,
+                filter,
+                embedding_model,
+                SEMANTIC_CANDIDATES,
+            )?;
+            merge_semantic_hits(chunk_hits, fallback_hits)
+        }
         None => Vec::new(),
     };
 
@@ -376,6 +485,7 @@ pub(crate) fn search_at(
         keyword_matches,
         semantic_matches,
         semantic_available: query_embedding.is_some(),
+        reranked: false,
         embedding_model: embedding_model.map(str::to_string),
         took_ms: started.elapsed().as_millis() as u64,
         notice: semantic_notice,

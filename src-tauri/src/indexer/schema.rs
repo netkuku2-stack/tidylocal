@@ -33,7 +33,10 @@ pub(crate) fn ensure_schema(connection: &Connection) -> Result<(), TidyError> {
             "index",
             format!("Could not initialise search index: {error}"),
         )
-    })
+    })?;
+    // The chunk table rides along so every database the indexer opens —
+    // including ones created before the m4 migration existed — has it.
+    super::chunk::ensure_chunk_schema(connection)
 }
 
 pub(crate) fn open_at(path: &Path) -> Result<Connection, TidyError> {

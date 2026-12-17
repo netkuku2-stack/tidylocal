@@ -14,9 +14,10 @@ use crate::error::TidyError;
 use crate::extract::{extract_text_with_limit, index_category_for_extension};
 use crate::models::IndexReport;
 
+use super::chunk::split_into_chunks;
 use super::embed::{
-    embed_text, encode_embedding, load_missing_embeddings, store_embedding, PendingEmbedding,
-    MAX_EMBED_PER_RUN,
+    embed_text, encode_embedding, load_missing_chunk_embeddings, load_missing_embeddings,
+    store_chunk_embedding, store_embedding, PendingEmbedding, MAX_EMBED_PER_RUN,
 };
 use super::prune::{count_indexed_under, prune_missing};
 use super::schema::open_at;
@@ -111,6 +112,36 @@ enum PreparedFile {
     Refresh(RefreshedFile),
     Changed(ChangedFile),
     New(NewFile),
+}
+
+/// Replaces the chunk rows of one indexed file. Called inside the write
+/// transaction for new and changed files; metadata-only refreshes keep their
+/// existing chunks. Chunk rows start without an embedding and are filled by
+/// the embedding phase until the per-run budget runs out.
+fn write_chunks(
+    transaction: &rusqlite::Transaction<'_>,
+    file_id: i64,
+    text: &str,
+) -> Result<(), TidyError> {
+    transaction
+        .execute(
+            "DELETE FROM indexed_chunks WHERE file_id = ?1",
+            params![file_id],
+        )
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not clear old chunks: {error}"))
+        })?;
+    for (index, chunk) in split_into_chunks(text).into_iter().enumerate() {
+        transaction
+            .execute(
+                "INSERT INTO indexed_chunks (file_id, chunk_index, text) VALUES (?1, ?2, ?3)",
+                params![file_id, index as i64, chunk],
+            )
+            .map_err(|error| {
+                TidyError::other("index", format!("Could not store index chunks: {error}"))
+            })?;
+    }
+    Ok(())
 }
 
 /// Runs `worker` over every item on a small pool of blocking threads. Workers
@@ -405,6 +436,7 @@ pub(crate) fn index_directory_sync_inner(
             .map_err(|error| {
                 TidyError::other("index", format!("Could not index file text: {error}"))
             })?;
+        write_chunks(&transaction, file.id, &file.text)?;
         pending.push(PendingEmbedding {
             id: file.id,
             text: embedding_input(&file.name, &file.text),
@@ -432,6 +464,7 @@ pub(crate) fn index_directory_sync_inner(
             )
             .map_err(|error| TidyError::other("index", format!("Could not insert indexed file: {error}")))?;
         let id = transaction.last_insert_rowid();
+        write_chunks(&transaction, id, &file.text)?;
         transaction
             .execute(
                 "INSERT INTO files_fts (rowid, name, path, category, extracted_text)
@@ -467,6 +500,7 @@ pub(crate) fn index_directory_sync_inner(
             unchanged,
             removed,
             embedded: 0,
+            chunk_embedded: 0,
             embedding_error: None,
             total_files,
             total_indexed,
@@ -536,7 +570,39 @@ pub(crate) async fn index_directory(
                 }
             }
         }
+        // Chunk-level embeddings: precise passage retrieval for the next
+        // semantic search, subject to the same per-run budget. Brand-new
+        // chunk rows have no embedding yet, so this covers this run's
+        // output first and backfills older files afterwards.
+        let mut chunk_embedded = 0usize;
+        let chunk_budget = MAX_EMBED_PER_RUN.saturating_sub(embedded);
+        if chunk_budget > 0 {
+            match load_missing_chunk_embeddings(db_path, &normalized_root, &model, chunk_budget) {
+                Ok(chunks) => {
+                    for item in chunks {
+                        match embed_text(&endpoint, &model, &item.text).await {
+                            Ok(vector) => {
+                                let blob = encode_embedding(&vector);
+                                match store_chunk_embedding(db_path, item.chunk_id, &blob, &model) {
+                                    Ok(()) => chunk_embedded += 1,
+                                    Err(store_error) => {
+                                        error = Some(store_error.to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(embed_error) => {
+                                error = Some(embed_error.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(load_error) => error = Some(load_error.to_string()),
+            }
+        }
         report.embedded = embedded;
+        report.chunk_embedded = chunk_embedded;
         report.embedding_error = error;
     }
 

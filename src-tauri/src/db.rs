@@ -28,7 +28,8 @@ const APP_IDENTIFIER: &str = "io.github.netkuku2.tidylocal";
 /// - 1: `m1_init` — batches / moves / settings journal tables (v0.1.0).
 /// - 2: `m2_moves_status` — per-move status column for crash reconciliation (v0.2.0).
 /// - 3: `m3_search_index` — local search index tables + FTS5 (v0.2.0).
-const LATEST_SCHEMA_VERSION: i64 = 3;
+/// - 4: `m4_chunks` — chunk-level embeddings for precise retrieval (v0.3.0).
+const LATEST_SCHEMA_VERSION: i64 = 4;
 
 /// v0.1.0 base journal: batches, moves and settings.
 fn m1_init(connection: &Connection) -> Result<(), TidyError> {
@@ -121,6 +122,12 @@ fn m3_search_index(connection: &Connection) -> Result<(), TidyError> {
     crate::indexer::ensure_schema(connection)
 }
 
+/// v0.3.0: chunk-level embedding table for precise passage retrieval.
+/// `indexer::ensure_chunk_schema` is idempotent; existing rows keep working.
+fn m4_chunks(connection: &Connection) -> Result<(), TidyError> {
+    crate::indexer::ensure_chunk_schema(connection)
+}
+
 /// Bring any database — brand new, v0.1.0 or v0.2.x — up to
 /// `LATEST_SCHEMA_VERSION`, then stamp the version. Every step is idempotent,
 /// so databases created before `user_version` was tracked migrate safely from
@@ -143,6 +150,9 @@ fn migrate(connection: &Connection) -> Result<(), TidyError> {
     }
     if version < 3 {
         m3_search_index(connection)?;
+    }
+    if version < 4 {
+        m4_chunks(connection)?;
     }
     if version < LATEST_SCHEMA_VERSION {
         connection

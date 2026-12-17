@@ -36,6 +36,7 @@ pub async fn search_files(
     let db_path = crate::db::database_path(&app)?;
     let trimmed = query.trim().to_string();
     let model = non_empty(embed_model);
+    let app_for_rerank = app.clone();
 
     let mut query_embedding: Option<Vec<f32>> = None;
     let mut model_used: Option<String> = None;
@@ -90,6 +91,48 @@ pub async fn search_files(
     .await
     .map_err(|error| TidyError::other("search", format!("Search task failed: {error}")))?
     .map_err(String::from)?;
+    // Optional local-LLM rerank: reorder the fused top results with the
+    // configured analysis (chat) model. Purely best-effort — an offline or
+    // unparseable rerank keeps the rank-fusion ordering untouched.
+    let rerank_settings = tauri::async_runtime::spawn_blocking(move || {
+        crate::commands::settings::load_settings_inner(app_for_rerank)
+            .ok()
+            .filter(|settings| settings.analysis_mode != "cloud")
+            .filter(|settings| !settings.default_model.trim().is_empty())
+    })
+    .await
+    .unwrap_or(None);
+
+    if let (Some(settings), true) = (rerank_settings, response.results.len() >= 2) {
+        let endpoint = settings.ollama_endpoint.clone();
+        let chat_model = settings.default_model.clone();
+        let documents: Vec<String> = response
+            .results
+            .iter()
+            .map(|item| format!("{} — {}", item.name, item.text_preview))
+            .collect();
+        let query_text = response.query.clone();
+        if let Some(scores) =
+            indexer::rerank_with_ollama(&endpoint, &chat_model, &query_text, &documents).await
+        {
+            let mut ordered: Vec<(usize, f64)> = scores.into_iter().enumerate().collect();
+            ordered.sort_by(|left, right| {
+                right
+                    .1
+                    .partial_cmp(&left.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let reranked_results: Vec<_> = ordered
+                .into_iter()
+                .filter_map(|(index, _)| response.results.get(index).cloned())
+                .collect();
+            if reranked_results.len() == response.results.len() {
+                response.results = reranked_results;
+                response.reranked = true;
+            }
+        }
+    }
+
     response.took_ms = started.elapsed().as_millis() as u64;
     Ok(response)
 }

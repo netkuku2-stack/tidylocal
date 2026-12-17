@@ -209,3 +209,201 @@ pub(crate) fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
     }
     dot / (left_norm.sqrt() * right_norm.sqrt())
 }
+
+/// One chunk that still needs an embedding for `model`.
+pub(crate) struct PendingChunkEmbedding {
+    pub(crate) chunk_id: i64,
+    pub(crate) text: String,
+}
+
+/// Chunk rows under `root` without an embedding for `model` (brand-new
+/// chunks, model changes and earlier budget overflows). Ordered by id so
+/// oldest gaps fill first.
+pub(crate) fn load_missing_chunk_embeddings(
+    db_path: &Path,
+    root: &Path,
+    model: &str,
+    limit: usize,
+) -> Result<Vec<PendingChunkEmbedding>, TidyError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let connection = open_at(db_path)?;
+    let pattern = root_like_pattern(root);
+    let mut statement = connection
+        .prepare(
+            "SELECT c.id, c.text FROM indexed_chunks c
+             JOIN indexed_files f ON f.id = c.file_id
+             WHERE f.path LIKE ?1 ESCAPE '\\'
+               AND (c.embedding_blob IS NULL OR c.embedding_model IS NULL OR c.embedding_model != ?2)
+             ORDER BY c.id
+             LIMIT ?3",
+        )
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not inspect missing chunk embeddings: {error}"),
+            )
+        })?;
+    let rows = statement
+        .query_map(params![pattern, model, limit as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not inspect missing chunk embeddings: {error}"),
+            )
+        })?;
+    let mut items = Vec::new();
+    for row in rows {
+        let (chunk_id, text) = row.map_err(|error| {
+            TidyError::other(
+                "index",
+                format!("Could not read missing chunk embedding row: {error}"),
+            )
+        })?;
+        items.push(PendingChunkEmbedding { chunk_id, text });
+    }
+    Ok(items)
+}
+
+pub(crate) fn store_chunk_embedding(
+    db_path: &Path,
+    chunk_id: i64,
+    blob: &[u8],
+    model: &str,
+) -> Result<(), TidyError> {
+    let connection = open_at(db_path)?;
+    connection
+        .execute(
+            "UPDATE indexed_chunks SET embedding_blob = ?1, embedding_model = ?2 WHERE id = ?3",
+            params![blob, model, chunk_id],
+        )
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not store chunk embedding: {error}"))
+        })?;
+    Ok(())
+}
+
+/// Relevance scores parsed from a local LLM rerank reply, aligned to the
+/// documents that were sent. `None` means the reply was unusable and the
+/// caller should keep the fused ordering.
+fn parse_rerank_scores(reply: &str, document_count: usize) -> Option<Vec<f64>> {
+    let pattern = regex::Regex::new(r"(\d{1,2})\s*[:\-–]\s*([0-9]+(?:\.[0-9]+)?)").ok()?;
+    let mut scores = vec![None; document_count];
+    for capture in pattern.captures_iter(reply) {
+        let index: usize = capture.get(1)?.as_str().parse().ok()?;
+        let score: f64 = capture.get(2)?.as_str().parse().ok()?;
+        if index == 0 || index > document_count {
+            continue;
+        }
+        if !(0.0..=10.0).contains(&score) {
+            continue;
+        }
+        scores[index - 1] = Some(score);
+    }
+    if scores.iter().any(Option::is_none) {
+        return None;
+    }
+    Some(
+        scores
+            .into_iter()
+            .map(|score| score.unwrap_or(0.0))
+            .collect(),
+    )
+}
+
+/// Reranks up to ~20 documents with a local chat model through Ollama
+/// (`/api/generate`, non-streaming). The embedding model cannot generate
+/// text, so callers pass the configured analysis model. Any failure —
+/// unreachable endpoint, garbage reply, missing scores — yields `None` and
+/// search keeps the rank-fusion ordering. Never networked beyond the local
+/// endpoint; the endpoint is validated like every other Ollama call.
+pub(crate) async fn rerank_with_ollama(
+    endpoint: &str,
+    model: &str,
+    query: &str,
+    documents: &[String],
+) -> Option<Vec<f64>> {
+    if documents.is_empty() || model.trim().is_empty() {
+        return None;
+    }
+    let base = endpoint.trim().trim_end_matches('/');
+    crate::commands::analyze::validate_http_endpoint(base, false).ok()?;
+
+    let mut prompt = format!(
+        "You are a search relevance judge. Rate how relevant each numbered snippet \
+         is to the query on a scale from 0 to 10. Reply with ONLY lines like \"1:8\" \
+         using each snippet number, nothing else.\nQuery: {query}\n"
+    );
+    for (index, document) in documents.iter().enumerate() {
+        let preview: String = document.chars().take(300).collect();
+        prompt.push_str(&format!("{}. {preview}\n", index + 1));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let response = client
+        .post(format!("{base}/api/generate"))
+        .json(&serde_json::json!({
+            "model": model,
+            "prompt": prompt,
+            "stream": false,
+            "options": { "temperature": 0.0, "num_predict": 256 }
+        }))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = response.json().await.ok()?;
+    let reply = body.get("response")?.as_str()?;
+    let scores = parse_rerank_scores(reply, documents.len())?;
+    if scores.iter().any(|score| !score.is_finite()) {
+        return None;
+    }
+    Some(scores)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rerank_scores_parse_from_ordered_reply() {
+        let reply = "1:8\n2:3\n3:0";
+        let scores = parse_rerank_scores(reply, 3).unwrap();
+        assert_eq!(scores, vec![8.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn rerank_scores_parse_from_prose_reply() {
+        let reply = "Snippet 1: 7.5, snippet 2 - 2, snippet 3:10";
+        let scores = parse_rerank_scores(reply, 3).unwrap();
+        assert_eq!(scores, vec![7.5, 2.0, 10.0]);
+    }
+
+    #[test]
+    fn rerank_scores_reject_missing_or_out_of_range() {
+        assert!(parse_rerank_scores("1:8", 3).is_none(), "missing scores");
+        assert!(
+            parse_rerank_scores("1:99\n2:0", 2).is_none(),
+            "out of range"
+        );
+        assert!(
+            parse_rerank_scores("no numbers here", 2).is_none(),
+            "garbage"
+        );
+    }
+
+    #[test]
+    fn rerank_scores_ignore_out_of_range_indices() {
+        let reply = "0:9\n1:4\n2:6\n11:1";
+        let scores = parse_rerank_scores(reply, 2).unwrap();
+        assert_eq!(scores, vec![4.0, 6.0]);
+    }
+}
