@@ -55,3 +55,27 @@ sha2 = "0.10"
 hex = "0.4"
 trash = "5"
 tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
+
+# P2.6 budgets: cold start under 1.5s, installer under 12 MB. Fat LTO +
+# symbol stripping + size-optimised codegen keep the binary and installer
+# small; panic = "abort" drops the unwinding tables (the app already logs
+# and exits via Tauri's error path instead of catching panics).
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# Startup deadlock fix: upstream wry waits for WebView2's async COM
+# completions (environment/controller creation) in a nested GetMessage pump
+# that does not allow COM STA re-entrancy, so the completion callback is
+# never delivered and the app hangs with a blank window (browser process
+# up, renderer never spawns). Reproduced on x64; documented for ARM64 in
+# npiesco/tauri-arm64-mre. The vendored fork replaces the pump with
+# CoWaitForMultipleHandles(COWAIT_DISPATCH_CALLS |
+# COWAIT_DISPATCH_WINDOW_MESSAGES) so both COM calls and window messages
+# are dispatched while waiting.
+[patch.crates-io]
+webview2-com = { path = "patches/webview2-com" }
+wry = { path = "patches/wry" }

@@ -55,8 +55,13 @@ pub fn init_tracing() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // P2.6 startup trace: every budget-relevant phase reports its elapsed
+    // time against a single anchor, so regressions show up in the logs.
+    let startup_started = std::time::Instant::now();
+    let elapsed_ms = || startup_started.elapsed().as_millis() as u64;
     init_tracing();
     indexer::register_vec_extension();
+    tracing::info!(elapsed_ms = elapsed_ms(), "startup: backend initialised");
     tracing::info!("TidyLocal starting");
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -88,7 +93,7 @@ pub fn run() {
             open_indexed_file,
             get_system_info
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
 
             // Window title carries the version from the single source of truth
@@ -139,12 +144,23 @@ pub fn run() {
             });
 
             crate::tray::setup_tray(app)?;
-            app.global_shortcut()
+            // A conflicting global hotkey (second instance, another app
+            // holding Alt+Shift+T) must never prevent startup: log and
+            // continue, the tray menu still exposes the same action.
+            if let Err(error) = app
+                .global_shortcut()
                 .on_shortcut("Alt+Shift+T", |app, _shortcut, event| {
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         crate::tray::handle_shortcut(app);
                     }
-                })?;
+                })
+            {
+                tracing::warn!("Global shortcut unavailable: {error}");
+            }
+            tracing::info!(
+                elapsed_ms = startup_started.elapsed().as_millis() as u64,
+                "startup: window, tray and shortcuts ready"
+            );
             Ok(())
         })
         .run(tauri::generate_context!());
