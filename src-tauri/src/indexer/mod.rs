@@ -8,6 +8,8 @@
 //! similarity in Rust. When Ollama is unreachable, search degrades gracefully
 //! to FTS5 keyword results only — it never fails and never leaves the machine.
 
+#[cfg(test)]
+mod bench;
 mod chunk;
 mod embed;
 mod prune;

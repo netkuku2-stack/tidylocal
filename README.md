@@ -252,6 +252,31 @@ Example agent call:
 
 Cursor uses the same `mcpServers` shape in its MCP settings. The server writes protocol messages only to stdout; diagnostics go to stderr.
 
+## Performance
+
+Measured on Windows x64 (release profile, local SSD, Ollama offline so results are deterministic). Reproduce the index/search table with `npm run benchmark` — it generates a temporary 5,000-file corpus, indexes it twice and runs 200 keyword searches, then prints the table. No network or local model is needed.
+
+| Metric | Result | Conditions |
+| --- | ---: | --- |
+| Cold index throughput | ~5,000–5,500 files/s | 5,000 local `.txt` files, 4-pass parallel indexer |
+| Cold index latency | ~0.9–1.0 s | same run, wall clock |
+| Incremental re-index | ~200–220 ms | 5,000 unchanged files, fingerprint-only |
+| Keyword search p50 | 27–28 ms | 200 queries, 20 results, FTS5 BM25 |
+| Keyword search p95 | 37 ms | 200 queries, 20 results, FTS5 BM25 |
+| Index database | 31.9 MB | SQLite file after indexing |
+
+Startup and size budgets, measured from the release build (5 consecutive clean launches):
+
+| Budget | Measured | Target |
+| --- | --- | --- |
+| Cold start to window/tray ready | 294–512 ms (median 341 ms) | < 1.5 s |
+| Idle host RSS | 26–27 MB | < 120 MB |
+| Installer (MSI / NSIS) | 6.24 / 3.98 MiB | < 12 MB |
+
+The WebView2 helper processes add roughly 243–257 MB of *shared* working set (123–130 MB private) across the process tree; that runtime is system-wide and not attributable to TidyLocal alone. `RUST_LOG=info` emits `startup:` trace lines with elapsed milliseconds for the two startup phases.
+
+Semantic search, sqlite-vec ANN and LLM reranking are excluded from the table because they depend on a running Ollama instance; they degrade gracefully to keyword results when it is unavailable.
+
 ## Release pipeline
 
 Pushing a version tag (for example `git tag v0.2.2 && git push origin v0.2.2`) runs `.github/workflows/release.yml`:
