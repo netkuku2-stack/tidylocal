@@ -1,0 +1,27 @@
+[recipe]
+name = "finance"
+description = "Finance & Freelance: invoices, tax documents, receipts and contracts"
+
+[[rule]]
+id = "recipe-finance-1"
+name = "Invoices"
+match = "*invoice*"
+destination = "Finance/Invoices"
+
+[[rule]]
+id = "recipe-finance-2"
+name = "Tax documents"
+match = "*tax*"
+destination = "Finance/Tax Documents"
+
+[[rule]]
+id = "recipe-finance-3"
+name = "Receipts"
+match = "*receipt*"
+destination = "Finance/Receipts"
+
+[[rule]]
+id = "recipe-finance-4"
+name = "Contracts"
+match = "*contract*"
+destination = "Finance/Contracts"

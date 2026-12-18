@@ -1,6 +1,7 @@
 pub mod analyze;
 pub mod files;
 pub mod ollama;
+pub mod recipes;
 pub mod scan;
 pub mod search;
 pub mod settings;

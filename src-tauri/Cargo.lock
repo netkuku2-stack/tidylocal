@@ -4769,6 +4769,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "trash",

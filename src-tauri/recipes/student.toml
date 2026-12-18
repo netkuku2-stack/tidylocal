@@ -1,0 +1,27 @@
+[recipe]
+name = "student"
+description = "Student & Research: papers, syllabi, lecture notes and assignments"
+
+[[rule]]
+id = "recipe-student-1"
+name = "Research papers"
+match = "*paper*.pdf"
+destination = "Study/Papers"
+
+[[rule]]
+id = "recipe-student-2"
+name = "Syllabi"
+match = "*syllabus*"
+destination = "Study/Syllabi"
+
+[[rule]]
+id = "recipe-student-3"
+name = "Lecture notes"
+match = "*lecture*"
+destination = "Study/Lecture Notes"
+
+[[rule]]
+id = "recipe-student-4"
+name = "Assignments"
+match = "*assignment*"
+destination = "Study/Assignments"

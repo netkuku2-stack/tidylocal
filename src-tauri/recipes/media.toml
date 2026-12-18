@@ -1,0 +1,27 @@
+[recipe]
+name = "media"
+description = "Media & Creators: screenshots, raw photos and audio/video assets"
+
+[[rule]]
+id = "recipe-media-1"
+name = "Screenshots"
+match = "screenshot*"
+destination = "Media/Screenshots"
+
+[[rule]]
+id = "recipe-media-2"
+name = "Raw photos"
+match = "*.dng"
+destination = "Media/Raw Photos"
+
+[[rule]]
+id = "recipe-media-3"
+name = "Audio assets"
+match = "*.wav"
+destination = "Media/Audio"
+
+[[rule]]
+id = "recipe-media-4"
+name = "Video assets"
+match = "*.mp4"
+destination = "Media/Video"

@@ -1,0 +1,27 @@
+[recipe]
+name = "developer"
+description = "Developer & Tech: configs, scripts, design assets and documentation"
+
+[[rule]]
+id = "recipe-developer-1"
+name = "Config files"
+match = "*config*"
+destination = "Dev/Configs"
+
+[[rule]]
+id = "recipe-developer-2"
+name = "Python scripts"
+match = "*.py"
+destination = "Dev/Scripts"
+
+[[rule]]
+id = "recipe-developer-3"
+name = "Design assets"
+match = "*figma*"
+destination = "Dev/Design Assets"
+
+[[rule]]
+id = "recipe-developer-4"
+name = "Documentation"
+match = "*.md"
+destination = "Dev/Documentation"

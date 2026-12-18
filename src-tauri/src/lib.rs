@@ -4,6 +4,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod cli;
 mod commands;
 mod db;
 mod error;
@@ -11,6 +12,8 @@ mod extract;
 mod indexer;
 pub mod mcp;
 mod models;
+mod project_rules;
+pub mod recipes;
 mod rules;
 mod secrets;
 mod similar;
@@ -28,6 +31,7 @@ use commands::{
         undo_batch,
     },
     ollama::check_ollama_status,
+    recipes::{delete_recipe, list_recipes, save_recipe},
     scan::{cancel_operation, scan_directory},
     search::{index_folder, open_indexed_file, search_files},
     settings::{
@@ -82,6 +86,9 @@ pub fn run() {
             save_settings,
             export_rule_pack,
             import_rule_pack,
+            list_recipes,
+            save_recipe,
+            delete_recipe,
             save_cloud_api_key,
             clear_cloud_api_key,
             start_watch,
