@@ -235,6 +235,8 @@ export function SearchPage() {
         recursive: true,
         embedModel: embeddingModel,
         ollamaEndpoint: settings.ollamaEndpoint,
+        ocrEnabled: settings.ocrEnabled,
+        ocrModel: settings.ocrModel,
       });
       setIndexReport(report);
       setRefreshKey((key) => key + 1);
@@ -243,7 +245,7 @@ export function SearchPage() {
     } finally {
       setIndexing(false);
     }
-  }, [embeddingModel, isNative, settings.ollamaEndpoint]);
+  }, [embeddingModel, isNative, settings.ollamaEndpoint, settings.ocrEnabled, settings.ocrModel]);
 
   const handleOpen = useCallback(async (item: SearchResultItem) => {
     setActionError(null);

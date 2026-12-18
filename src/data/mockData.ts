@@ -234,6 +234,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   watchAutoApply: true,
   hasCompletedOnboarding: false,
   renameInPlace: false,
+  ocrEnabled: false,
+  ocrModel: "",
   customRules: [
     {
       id: "rule-1",

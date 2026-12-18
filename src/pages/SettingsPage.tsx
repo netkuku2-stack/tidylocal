@@ -10,6 +10,7 @@ import {
   Download,
   Plus,
   RotateCcw,
+  ScanText,
   Server,
   ShieldCheck,
   SlidersHorizontal,
@@ -235,6 +236,53 @@ export function SettingsPage() {
               ? `Connected · ${ollama.latencyMs ?? 0}ms · ${ollama.availableModels.length} models installed`
               : ollama.error ?? "Offline — start Ollama to enable AI analysis"}
           </div>
+        </section>
+
+        <section className="tl-card p-5">
+          <div className="mb-4 flex items-center gap-3">
+            <div className="grid h-9 w-9 place-items-center rounded-lg bg-brand-dim text-brand-2">
+              <ScanText size={17} />
+            </div>
+            <div>
+              <h2 className="text-[14px] font-semibold text-ink">OCR for scanned files</h2>
+              <p className="mt-0.5 text-[11px] text-ink-3">
+                Read text inside images and scanned PDFs with a local vision model.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 py-3">
+            <div>
+              <p className="text-[12px] font-medium text-ink">Enable local OCR</p>
+              <p className="mt-1 text-[11px] text-ink-3">
+                Off by default. Page images go only to your Ollama endpoint.
+              </p>
+            </div>
+            <Toggle
+              checked={settings.ocrEnabled}
+              onChange={(next) => updateSettings({ ocrEnabled: next })}
+              label="Toggle local OCR"
+            />
+          </div>
+
+          {settings.ocrEnabled && (
+            <label className="mt-2 block">
+              <span className="mb-1.5 block text-[11px] font-medium text-ink-2">
+                Vision model
+              </span>
+              <input
+                value={settings.ocrModel}
+                onChange={(event) => updateSettings({ ocrModel: event.target.value })}
+                spellCheck={false}
+                className="tl-control h-10 w-full px-3 font-mono text-[12px] text-ink outline-none placeholder:text-ink-3"
+                placeholder="moondream, llava, ..."
+              />
+              <span className="mt-1.5 block text-[10.5px] leading-[1.5] text-ink-3">
+                Used when scanning and indexing the Search workspace. Up to 20 pages per run;
+                offline models never block the rest of the index.
+              </span>
+            </label>
+          )}
         </section>
 
         <section className="tl-card p-5">

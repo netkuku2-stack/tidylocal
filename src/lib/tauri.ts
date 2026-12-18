@@ -578,6 +578,8 @@ export async function indexFolder(
     recursive?: boolean;
     embedModel?: string | null;
     ollamaEndpoint?: string;
+    ocrEnabled?: boolean;
+    ocrModel?: string;
   },
 ): Promise<IndexReport> {
   if (!isTauri()) {
@@ -590,6 +592,8 @@ export async function indexFolder(
       removed: 0,
       embedded: 0,
       embeddingError: null,
+      ocrProcessed: 0,
+      ocrError: null,
       totalFiles: MOCK_FILES.length,
       totalIndexed: MOCK_FILES.length,
       tookMs: Date.now() - started,
@@ -600,6 +604,8 @@ export async function indexFolder(
     recursive: options?.recursive ?? true,
     embedModel: options?.embedModel ?? null,
     ollamaEndpoint: options?.ollamaEndpoint ?? null,
+    ocrEnabled: options?.ocrEnabled ?? false,
+    ocrModel: options?.ocrModel ?? null,
   });
 }
 

@@ -12,6 +12,7 @@ Semantic Versioning.
 - Project rules in `.tidylocal/rules.toml` with `extends` support, id-based overlay and strict relative-destination validation.
 - Reusable rule recipes: four built-ins compiled into the binary, plus user recipes stored as TOML in the app data directory and managed from Settings.
 - Reproducible `npm run benchmark` table, startup tracing, sqlite-vec ANN search, chunked retrieval with reranking, near-duplicate detection and a parallel indexer.
+- Opt-in OCR for scanned images and raster PDFs through a local Ollama vision model. Transcriptions feed organize previews and the Search index, with a bounded per-run backfill and graceful offline fallback.
 
 ### Changed
 

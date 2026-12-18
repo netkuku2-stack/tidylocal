@@ -169,6 +169,7 @@ Cloud file organizers upload your documents. TidyLocal does not need the cloud a
 - **Inline editing, Quick Peek & stats (v0.2.1)** — click any suggested name or target folder to edit it before applying; reveal a file in Explorer/Finder or open a lightweight **Quick Peek** popover with extracted text and EXIF metadata; the Organize summary bar shows selected file size and reclaimable duplicate space.
 - **Messy-suffix cleanup (v0.2.1)** — deterministic cleanup strips accidental trailing `1 1 1` / `_1_1` / `111111` spam from suggested names while keeping real dates like `2026-11-11`.
 - **Community rule packs (v0.2.1)** — export your custom rules as a portable `.json` rule pack and import packs from others with schema validation (unsafe destinations and empty patterns are rejected).
+- **Local OCR for scans and photos** — opt-in transcription of JPEG/PNG/WebP/TIFF/BMP images and raster PDF pages through a vision model on your own Ollama endpoint. Transcribed text feeds AI naming, Tier 1 keyword rules and the Search index.
 
 ## The 3-Tier Hybrid Engine
 
@@ -295,6 +296,16 @@ Rules from `extends` recipes are applied first, then this file's rules override 
 
 Four built-in recipes (`student`, `developer`, `finance`, `media`) are compiled into the binary, so installation cannot lose them. Save your own with **Settings → Custom rules → Recipes → Save current rules**; they are stored as TOML under the app data directory (`%APPDATA%/io.github.netkuku2.tidylocal/recipes` on Windows) and can be shared or version-controlled. A user recipe with the same name overrides the built-in one. Both the GUI and `--recipe` / `--list-recipes` see the same set.
 
+## OCR for scanned files
+
+Plain-text extraction can't read a photographed receipt or a scanned PDF. TidyLocal can fill that gap with a vision model that already runs on your machine:
+
+1. In **Settings → OCR for scanned files**, turn on local OCR and enter an installed Ollama vision model (for example `moondream` or `llava`). The endpoint is the same **Ollama connection** field; plain HTTP is only allowed on loopback.
+2. When scanning, files with no extracted text are downscaled locally and sent to `/api/generate` one at a time. The transcription becomes the file's content preview, so both deterministic rules and Local AI can name and file the scan.
+3. When indexing the Search workspace, files with an empty text field are transcribed in the background (up to 20 per run; later runs continue the queue). The text lands in SQLite FTS5, the chunk table and semantic backfill, so scanned documents become keyword-searchable.
+
+OCR is off by default, never sends data to a cloud provider, and never blocks an operation: an offline Ollama server, missing model or undecodable page is reported in the index report (`ocrError`) or traced to stderr while the normal keyword workflow continues. Only the first embedded raster image from each of the first three PDF pages is considered, and images are capped before decoding. Benchmark numbers below exclude OCR because they depend on a local model.
+
 ## Performance
 
 Measured on Windows x64 (release profile, local SSD, Ollama offline so results are deterministic). Reproduce the index/search table with `npm run benchmark` — it generates a temporary 5,000-file corpus, indexes it twice and runs 200 keyword searches, then prints the table. No network or local model is needed.
@@ -359,7 +370,8 @@ tidylocal/
    ├─ models.rs              # camelCase serde IPC structs
    ├─ db.rs                  # SQLite history, moves and settings tables (+ index schema hook)
    ├─ extract.rs             # text / PDF / DOCX / XLSX / ODS / EXIF / thumbnail extraction
-   ├─ indexer/               # incremental indexer, FTS5 BM25, sqlite-vec ANN, chunks, RRF search
+   ├─ ocr.rs                 # opt-in local vision OCR (images + raster PDF pages)
+   ├─ indexer/               # incremental indexer, FTS5 BM25, sqlite-vec ANN, chunks, OCR backfill, RRF search
    ├─ cli.rs                 # headless --json scanner and rule resolution
    ├─ recipes.rs             # built-in + user rule recipes (TOML)
    ├─ project_rules.rs       # .tidylocal/rules.toml parser and safe overlay
@@ -390,6 +402,7 @@ python3 scripts/build_demo_video.py      # assets/tidylocal-demo-2min.mp4 (1080p
 
 - **v0.1.1 hardening:** cloud API keys live only in the OS keychain (never SQLite or the UI), every move is confined to the approved folder through canonical path containment (traversal, symlinks and cross-volume escapes rejected), and batches are journaled ahead in SQLite WAL mode (`pending` → `applied`) so a crash mid-move is reconciled safely on startup.
 - **v0.2.0 hybrid search:** the index is strictly local. Files are only indexed when you choose a folder on the Search & Ask page; metadata, up to 8 KB of extracted text per file and optional embedding vectors are stored in the local SQLite file. Query and document embeddings are requested only from your configured Ollama endpoint, never from a cloud service. Opening a file from search results is restricted on the backend to exact paths present in `indexed_files`, and FTS5 queries are built from alphanumeric prefix tokens only, so arbitrary search text cannot inject FTS syntax.
+- **Optional OCR (unreleased):** when you enable it, a downscaled JPEG of a scanned image or raster PDF page is posted only to the Ollama endpoint you configured (plain HTTP is limited to loopback). Model output is treated as untrusted text, capped at 8 KB and never executed.
 - File contents never leave the machine in Rules or Local AI mode.
 - The SQLite database lives in the OS app-data directory and stores history, settings and the opt-in local search index (paths, metadata, capped extracted text and embeddings for indexed folders). Nothing in it is uploaded.
 - Cloud API keys are stored in your OS keychain (Windows Credential Manager, macOS Keychain or Linux Secret Service), never in SQLite, and are never returned to the UI.
@@ -421,7 +434,8 @@ Created &amp; maintained by **Ermiyas Chane** ([@netkuku2-stack](https://github.
 - [x] Local SQLite FTS5 index, XLSX/ODS text extraction and hybrid semantic vector search (v0.2.0)
 - [ ] Universal macOS builds and code signing in CI
 - [x] Rule import/export, headless `--json` CLI, project `rules.toml` and reusable recipes
-- [ ] OCR for scanned PDFs/images and personal knowledge graph (future phases)
+- [x] OCR for scanned PDFs/images via a local Ollama vision model
+- [ ] Personal knowledge graph (future phase)
 - [x] Unit tests for Rust analysis, collision handling, EXIF paths, path containment, undo conflicts, DB journaling, MCP tools, FTS5 indexing/search, XLSX extraction, cosine similarity and RRF ranking
 
 ## Contributing

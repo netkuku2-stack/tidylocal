@@ -383,6 +383,8 @@ describe("native IPC mapping", () => {
       recursive: false,
       embedModel: "m",
       ollamaEndpoint: "http://o",
+      ocrEnabled: false,
+      ocrModel: null,
     });
   });
 

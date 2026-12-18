@@ -92,6 +92,9 @@ export interface AnalysisOptions {
   customRules: CustomRule[];
   /** Keep every file in its current folder and only apply suggested names. */
   renameInPlace?: boolean;
+  /** Opt-in local OCR for scanned images/PDFs with no extracted text. */
+  ocrEnabled?: boolean;
+  ocrModel?: string;
 }
 
 export interface Suggestion {
@@ -288,6 +291,10 @@ export interface AppSettings {
   hasCompletedOnboarding: boolean;
   /** Explicit user choice: rename in place instead of moving into folders. */
   renameInPlace: boolean;
+  /** Opt-in OCR of scanned images/PDFs via a local Ollama vision model. */
+  ocrEnabled: boolean;
+  /** Vision model used for OCR (e.g. moondream, llava). */
+  ocrModel: string;
 }
 
 /** Live watcher event emitted from Rust on `tidylocal://watch-event`. */
@@ -375,6 +382,9 @@ export interface IndexReport {
   removed: number;
   embedded: number;
   embeddingError: string | null;
+  /** Pages transcribed by the optional local OCR backfill this run. */
+  ocrProcessed?: number;
+  ocrError?: string | null;
   totalFiles: number;
   totalIndexed: number;
   tookMs: number;

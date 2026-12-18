@@ -453,6 +453,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         cloudModel: settings.cloudModel,
         customRules: settings.customRules,
         renameInPlace: settings.renameInPlace,
+        ocrEnabled: settings.ocrEnabled,
+        ocrModel: settings.ocrModel,
       });
 
       const items = itemsFromSuggestions(suggestions);
