@@ -250,6 +250,14 @@ export interface CustomRule {
   destination: string;
 }
 
+/** Named, reusable Tier 1 rule set (built-in or saved by the user). */
+export interface Recipe {
+  name: string;
+  description: string;
+  rules: CustomRule[];
+  builtIn: boolean;
+}
+
 export interface WatchedFolder {
   id: string;
   path: string;

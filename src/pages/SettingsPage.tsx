@@ -18,6 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AboutCard } from "@/components/AboutCard";
+import { RecipePicker } from "@/components/RecipePicker";
 import { RulePresetPicker } from "@/components/RulePresetPicker";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -543,6 +544,10 @@ export function SettingsPage() {
 
           <div className="mb-5 rounded-xl border border-line bg-surface-2/40 p-3.5">
             <RulePresetPicker />
+          </div>
+
+          <div className="mb-5 rounded-xl border border-line bg-surface-2/40 p-3.5">
+            <RecipePicker />
           </div>
 
           <div className="overflow-hidden rounded-xl border border-line-soft">

@@ -252,6 +252,49 @@ Example agent call:
 
 Cursor uses the same `mcpServers` shape in its MCP settings. The server writes protocol messages only to stdout; diagnostics go to stderr.
 
+## Headless JSON CLI and project rules
+
+For scripts, run the same executable with `--json` to get one dry-run report on stdout and exit. Nothing is moved and no window opens.
+
+```bash
+tidylocal.exe --json "C:/Users/me/Downloads"
+tidylocal.exe --json "C:/Users/me/Downloads" --recursive --recipe finance --out report.json
+tidylocal.exe --json --list-recipes
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `-r`, `--recursive` | Include subfolders. |
+| `--no-content` | Skip text extraction (faster, keyword-only reasons). |
+| `--mode rules\|ollama\|cloud` | Analysis engine; `rules` is the offline default. |
+| `--recipe <name>` | Start from a named rule recipe. |
+| `--rules <path>` | Overlay an additional `.toml` rules file. |
+| `--out <path>` | Write JSON to a file instead of stdout. |
+
+Every report contains `version`, `root`, `mode`, `ruleSources`, the effective `rules`, `count` and `suggestions`. Paths always use forward slashes so scripts behave the same on Windows and Unix. Diagnostics go to stderr; exit code is `0` on success, `1` for argument errors and `2` for runtime errors.
+
+### Project rules (`.tidylocal/rules.toml`)
+
+A folder can carry rules that travel with the project. The file is read-only at scan time; it cannot execute code or move files by itself, and every destination must be a relative path inside the scanned folder.
+
+```toml
+# <scanned folder>/.tidylocal/rules.toml
+extends = ["finance"]
+
+[[rule]]
+id = "client-a"
+name = "Client A deliverables"
+match = "*client-a*"
+destination = "Clients/Client A"
+enabled = true
+```
+
+Rules from `extends` recipes are applied first, then this file's rules override them by `id`. The GUI scans use the same resolver through the recipe picker; the CLI reports the exact sources it used in `ruleSources`.
+
+### Recipes
+
+Four built-in recipes (`student`, `developer`, `finance`, `media`) are compiled into the binary, so installation cannot lose them. Save your own with **Settings → Custom rules → Recipes → Save current rules**; they are stored as TOML under the app data directory (`%APPDATA%/io.github.netkuku2.tidylocal/recipes` on Windows) and can be shared or version-controlled. A user recipe with the same name overrides the built-in one. Both the GUI and `--recipe` / `--list-recipes` see the same set.
+
 ## Performance
 
 Measured on Windows x64 (release profile, local SSD, Ollama offline so results are deterministic). Reproduce the index/search table with `npm run benchmark` — it generates a temporary 5,000-file corpus, indexes it twice and runs 200 keyword searches, then prints the table. No network or local model is needed.
@@ -316,7 +359,11 @@ tidylocal/
    ├─ models.rs              # camelCase serde IPC structs
    ├─ db.rs                  # SQLite history, moves and settings tables (+ index schema hook)
    ├─ extract.rs             # text / PDF / DOCX / XLSX / ODS / EXIF / thumbnail extraction
-   ├─ indexer.rs             # incremental indexer, FTS5 BM25, embeddings, cosine + RRF search
+   ├─ indexer/               # incremental indexer, FTS5 BM25, sqlite-vec ANN, chunks, RRF search
+   ├─ cli.rs                 # headless --json scanner and rule resolution
+   ├─ recipes.rs             # built-in + user rule recipes (TOML)
+   ├─ project_rules.rs       # .tidylocal/rules.toml parser and safe overlay
+   ├─ recipes/               # built-in recipe TOML files embedded into the binary
    ├─ rules.rs               # Tier 1 analysis (keywords, EXIF photos, dates)
    ├─ util.rs                # filename sanitising, collision-safe paths, tests
    ├─ mcp.rs                 # --mcp JSON-RPC tool server over stdio
@@ -373,7 +420,7 @@ Created &amp; maintained by **Ermiyas Chane** ([@netkuku2-stack](https://github.
 - [x] OS keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service) for cloud API keys
 - [x] Local SQLite FTS5 index, XLSX/ODS text extraction and hybrid semantic vector search (v0.2.0)
 - [ ] Universal macOS builds and code signing in CI
-- [ ] Rule import/export
+- [x] Rule import/export, headless `--json` CLI, project `rules.toml` and reusable recipes
 - [ ] OCR for scanned PDFs/images and personal knowledge graph (future phases)
 - [x] Unit tests for Rust analysis, collision handling, EXIF paths, path containment, undo conflicts, DB journaling, MCP tools, FTS5 indexing/search, XLSX extraction, cosine similarity and RRF ranking
 

@@ -4,6 +4,25 @@ All notable changes to TidyLocal are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Headless `--json` CLI: one-shot folder scan with a stable JSON report, rule-source tracing and `--out` / `--list-recipes` options. No window, no file moves, diagnostics on stderr.
+- Project rules in `.tidylocal/rules.toml` with `extends` support, id-based overlay and strict relative-destination validation.
+- Reusable rule recipes: four built-ins compiled into the binary, plus user recipes stored as TOML in the app data directory and managed from Settings.
+- Reproducible `npm run benchmark` table, startup tracing, sqlite-vec ANN search, chunked retrieval with reranking, near-duplicate detection and a parallel indexer.
+
+### Changed
+
+- Blocking file/database work moved off the async runtime; long operations emit progress events.
+- SQLite schema migrated through `user_version` 4; release builds use fat LTO and symbol stripping.
+
+### Fixed
+
+- Windows startup deadlock in upstream WebView2 completion waits (patched local `webview2-com` / `wry` forks).
+- Global shortcut conflicts no longer prevent startup.
+
 ## [0.2.2] - 2026-12-17
 
 ### Changed

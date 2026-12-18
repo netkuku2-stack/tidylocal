@@ -184,6 +184,13 @@ describe("browser fallback mode", () => {
     await expect(tauri.importRulePack("packs/x.json")).rejects.toThrow("desktop app");
   });
 
+  it("returns no recipes outside the desktop app and requires IPC to mutate them", async () => {
+    const tauri = await loadFreshTauri();
+    await expect(tauri.listRecipes()).resolves.toEqual([]);
+    await expect(tauri.saveRecipe("mine", "test", [])).rejects.toThrow("desktop app");
+    await expect(tauri.deleteRecipe("mine")).rejects.toThrow("desktop app");
+  });
+
   it("returns no database path outside the desktop app", async () => {
     const tauri = await loadFreshTauri();
     await expect(tauri.getDatabasePath()).resolves.toBeNull();

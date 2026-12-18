@@ -16,6 +16,7 @@ import type {
   HistoryRecord,
   IndexReport,
   OllamaSnapshot,
+  Recipe,
   RulePackImport,
   ScanOptions,
   ScanProgressEvent,
@@ -282,6 +283,32 @@ export async function importRulePack(path: string): Promise<RulePackImport> {
     throw new Error("Importing rule packs requires the desktop app");
   }
   return invoke<RulePackImport>("import_rule_pack", { path });
+}
+
+/** List built-in and user-saved rule recipes from the local app data folder. */
+export async function listRecipes(): Promise<Recipe[]> {
+  if (!isTauri()) return [];
+  return invoke<Recipe[]>("list_recipes");
+}
+
+/** Save the current rules as a named recipe (lowercase name, 1-64 chars). */
+export async function saveRecipe(
+  name: string,
+  description: string,
+  rules: CustomRule[],
+): Promise<Recipe> {
+  if (!isTauri()) {
+    throw new Error("Saving recipes requires the desktop app");
+  }
+  return invoke<Recipe>("save_recipe", { name, description, rules });
+}
+
+/** Remove a user-saved recipe. Built-in recipes cannot be deleted. */
+export async function deleteRecipe(name: string): Promise<void> {
+  if (!isTauri()) {
+    throw new Error("Deleting recipes requires the desktop app");
+  }
+  return invoke<void>("delete_recipe", { name });
 }
 
 export async function undoBatch(batchId: string): Promise<UndoResult> {
