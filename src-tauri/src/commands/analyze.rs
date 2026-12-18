@@ -6,7 +6,7 @@
 //! confidence). Invalid AI suggestions are discarded in favour of the
 //! deterministic baseline, and custom user rules always keep top precedence.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use serde_json::{json, Value};
 
@@ -54,6 +54,58 @@ pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), TidyError> {
     validate_http_endpoint(endpoint, false)
 }
 
+/// Bounded, best-effort OCR of scanned files in the organize dry-run. The scan
+/// phase only extracts embedded text, so images and raster PDFs arrive with an
+/// empty preview; a local vision model fills that preview before Tier 1 rules
+/// or the chosen AI engine run. Any failure leaves the preview empty and is
+/// logged — analysis never depends on OCR succeeding.
+const MAX_OCR_SCAN_FILES: usize = 20;
+
+async fn apply_scan_ocr(files: &mut [crate::models::FileMeta], options: &AnalysisOptions) {
+    let mut processed = 0usize;
+    for file in files.iter_mut() {
+        if processed >= MAX_OCR_SCAN_FILES || crate::commands::scan::is_cancelled() {
+            break;
+        }
+        if !file
+            .content_preview
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
+            || !crate::ocr::ocr_supported(&file.extension)
+        {
+            continue;
+        }
+        let path = PathBuf::from(&file.path);
+        let extension = file.extension.clone();
+        let thumbnail = match tauri::async_runtime::spawn_blocking(move || {
+            crate::ocr::thumbnail_for_ocr(&path, &extension, None)
+        })
+        .await
+        {
+            Ok(Some(value)) => value,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(error = %error, "OCR thumbnail generation failed");
+                break;
+            }
+        };
+        match crate::ocr::ocr_text(&options.ollama_endpoint, &options.ocr_model, &thumbnail).await {
+            Ok(text) if !text.is_empty() => {
+                file.content_preview = Some(text);
+                processed += 1;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, "OCR stopped early during analysis");
+                break;
+            }
+        }
+    }
+    if processed > 0 {
+        tracing::info!(processed, "Local OCR previews added to analysis");
+    }
+}
+
 #[tauri::command]
 pub async fn analyze_files(
     files: Vec<FileMeta>,
@@ -64,6 +116,10 @@ pub async fn analyze_files(
     if crate::commands::scan::is_cancelled() {
         crate::commands::scan::reset_cancel();
         return Err(TidyError::Cancelled.into());
+    }
+    let mut files = files;
+    if options.ocr_enabled && !options.ocr_model.trim().is_empty() {
+        apply_scan_ocr(&mut files, &options).await;
     }
     let mut suggestions = match options.mode.as_str() {
         "ollama" => analyze_ollama(&files, &options).await?,

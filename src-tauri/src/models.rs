@@ -70,6 +70,11 @@ pub struct AnalysisOptions {
     /// category folder.
     #[serde(default)]
     pub rename_in_place: bool,
+    /// Opt-in OCR of scanned images/PDFs through a local Ollama vision model.
+    #[serde(default)]
+    pub ocr_enabled: bool,
+    #[serde(default)]
+    pub ocr_model: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,6 +278,12 @@ pub struct AppSettingsSnapshot {
     /// Masked preview such as `••••••••abcd`, derived at load time.
     #[serde(default)]
     pub cloud_api_key_masked: Option<String>,
+    /// Opt-in OCR for scanned documents (images and raster PDFs).
+    #[serde(default)]
+    pub ocr_enabled: bool,
+    /// Ollama vision model used by OCR, e.g. `moondream` or `llava`.
+    #[serde(default)]
+    pub ocr_model: String,
 }
 
 impl Default for AppSettingsSnapshot {
@@ -296,6 +307,8 @@ impl Default for AppSettingsSnapshot {
             rename_in_place: false,
             has_cloud_api_key: false,
             cloud_api_key_masked: None,
+            ocr_enabled: false,
+            ocr_model: String::new(),
         }
     }
 }
@@ -319,6 +332,8 @@ impl AppSettingsSnapshot {
             cloud_model: self.cloud_model.clone(),
             custom_rules: self.custom_rules.clone(),
             rename_in_place: self.rename_in_place,
+            ocr_enabled: self.ocr_enabled,
+            ocr_model: self.ocr_model.clone(),
         }
     }
 }
@@ -409,6 +424,12 @@ pub struct IndexReport {
     /// Chunk-level embeddings generated during this run.
     pub chunk_embedded: usize,
     pub embedding_error: Option<String>,
+    /// Scanned files transcribed through the local vision model this run.
+    #[serde(default)]
+    pub ocr_processed: usize,
+    /// Non-fatal OCR failure; keyword indexing is still complete.
+    #[serde(default)]
+    pub ocr_error: Option<String>,
     /// Files currently indexed under `root`.
     pub total_files: usize,
     /// Files in the whole local index.

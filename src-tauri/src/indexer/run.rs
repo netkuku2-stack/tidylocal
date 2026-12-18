@@ -19,6 +19,7 @@ use super::embed::{
     embed_text, encode_embedding, load_missing_chunk_embeddings, load_missing_embeddings,
     store_chunk_embedding, store_embedding, PendingEmbedding, MAX_EMBED_PER_RUN,
 };
+use super::ocr::{load_ocr_candidates, store_ocr_text, MAX_OCR_PER_RUN};
 use super::prune::{count_indexed_under, prune_missing};
 use super::schema::open_at;
 use super::text::{embedding_input, file_sha256, INDEX_TEXT_LIMIT};
@@ -503,6 +504,8 @@ pub(crate) fn index_directory_sync_inner(
             embedded: 0,
             chunk_embedded: 0,
             embedding_error: None,
+            ocr_processed: 0,
+            ocr_error: None,
             total_files,
             total_indexed,
             took_ms: 0,
@@ -619,5 +622,79 @@ pub(crate) async fn index_directory(
     if let Some(error) = &report.embedding_error {
         tracing::warn!(error = %error, "Embedding backfill stopped early");
     }
+    Ok(report)
+}
+
+/// Indexing with opt-in OCR backfill. After the normal incremental pass this
+/// transcribes up to `MAX_OCR_PER_RUN` indexed images / raster PDFs whose text
+/// is still empty, using the local Ollama vision model. OCR never fails the
+/// indexing run: a missing model or offline server is reported in the result.
+pub(crate) async fn index_directory_with_ocr(
+    db_path: &Path,
+    root: &Path,
+    recursive: bool,
+    embed: Option<(String, String)>,
+    ocr: Option<(String, String)>,
+    progress: Option<Box<dyn Fn(usize, usize) + Send + Sync>>,
+) -> Result<IndexReport, TidyError> {
+    let started = Instant::now();
+    let mut report = index_directory(db_path, root, recursive, embed, progress).await?;
+    let Some((endpoint, model)) = ocr else {
+        return Ok(report);
+    };
+    if model.trim().is_empty() {
+        return Ok(report);
+    }
+
+    let candidates = tauri::async_runtime::spawn_blocking({
+        let db_path = db_path.to_path_buf();
+        let root = normalize_index_root(root);
+        move || {
+            let connection = open_at(&db_path)?;
+            load_ocr_candidates(&connection, &root, MAX_OCR_PER_RUN)
+        }
+    })
+    .await
+    .map_err(|error| TidyError::other("index", format!("OCR task failed: {error}")))??;
+
+    let mut processed = 0usize;
+    let mut error: Option<String> = None;
+    for candidate in candidates {
+        if crate::commands::scan::is_cancelled() {
+            break;
+        }
+        let id = candidate.id;
+        let path = PathBuf::from(&candidate.path);
+        let extension = candidate.extension.clone();
+        let thumbnail = match tauri::async_runtime::spawn_blocking(move || {
+            crate::ocr::thumbnail_for_ocr(&path, &extension, None)
+        })
+        .await
+        {
+            Ok(Some(value)) => value,
+            Ok(None) => continue,
+            Err(join_error) => {
+                error = Some(format!("OCR thumbnail task failed: {join_error}"));
+                break;
+            }
+        };
+        match crate::ocr::ocr_text(&endpoint, &model, &thumbnail).await {
+            Ok(text) if !text.is_empty() => match store_ocr_text(db_path, id, &text) {
+                Ok(()) => processed += 1,
+                Err(store_error) => {
+                    error = Some(store_error.to_string());
+                    break;
+                }
+            },
+            Ok(_) => {}
+            Err(ocr_error) => {
+                error = Some(ocr_error.to_string());
+                break;
+            }
+        }
+    }
+    report.ocr_processed = processed;
+    report.ocr_error = error;
+    report.took_ms = started.elapsed().as_millis() as u64;
     Ok(report)
 }

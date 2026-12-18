@@ -146,6 +146,8 @@ pub async fn index_folder(
     recursive: Option<bool>,
     embed_model: Option<String>,
     ollama_endpoint: Option<String>,
+    ocr_enabled: Option<bool>,
+    ocr_model: Option<String>,
 ) -> Result<IndexReport, String> {
     let root_path = PathBuf::from(root.trim());
     if !root_path.is_dir() {
@@ -156,17 +158,18 @@ pub async fn index_folder(
         .into());
     }
     let db_path = crate::db::database_path(&app)?;
-    let embed = non_empty(embed_model).map(|model| {
-        let endpoint =
-            non_empty(ollama_endpoint).unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
-        (endpoint, model)
-    });
+    let endpoint = non_empty(ollama_endpoint).unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
+    let embed = non_empty(embed_model).map(|model| (endpoint.clone(), model));
+    let ocr = non_empty(ocr_model)
+        .filter(|_| ocr_enabled.unwrap_or(false))
+        .map(|model| (endpoint, model));
     let progress_app = app.clone();
-    Ok(indexer::index_directory(
+    Ok(indexer::index_directory_with_ocr(
         &db_path,
         &root_path,
         recursive.unwrap_or(true),
         embed,
+        ocr,
         Some(Box::new(move |completed: usize, total: usize| {
             let _ = progress_app.emit(
                 "tidylocal://index-progress",

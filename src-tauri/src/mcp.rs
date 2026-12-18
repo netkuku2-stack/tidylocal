@@ -177,6 +177,8 @@ fn analysis_options(args: &PreviewArgs) -> AnalysisOptions {
         custom_rules: args.custom_rules.clone(),
         mode,
         rename_in_place: false,
+        ocr_enabled: false,
+        ocr_model: String::new(),
     }
 }
 

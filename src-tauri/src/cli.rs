@@ -265,6 +265,8 @@ fn render_output(parsed: &Args) -> Result<String, TidyError> {
         custom_rules: rules.clone(),
         mode: parsed.mode.clone(),
         rename_in_place: false,
+        ocr_enabled: false,
+        ocr_model: String::new(),
     };
 
     let files = scan_files_with_progress(

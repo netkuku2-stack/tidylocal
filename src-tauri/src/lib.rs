@@ -12,6 +12,7 @@ mod extract;
 mod indexer;
 pub mod mcp;
 mod models;
+mod ocr;
 mod project_rules;
 pub mod recipes;
 mod rules;

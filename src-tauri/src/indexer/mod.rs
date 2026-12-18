@@ -12,6 +12,7 @@
 mod bench;
 mod chunk;
 mod embed;
+mod ocr;
 mod prune;
 mod run;
 mod schema;
