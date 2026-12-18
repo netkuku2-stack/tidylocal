@@ -31,10 +31,12 @@ use commands::{
         apply_changes, clear_history, get_database_path, get_history, move_duplicates_to_trash,
         undo_batch,
     },
-    ollama::check_ollama_status,
+    ollama::{check_ollama_status, install_ollama_model},
     recipes::{delete_recipe, list_recipes, save_recipe},
     scan::{cancel_operation, scan_directory},
-    search::{index_folder, open_indexed_file, search_files},
+    search::{
+        index_folder, open_indexed_file, remaining_ocr_count, run_remaining_ocr, search_files,
+    },
     settings::{
         clear_cloud_api_key, export_rule_pack, import_rule_pack, load_settings,
         load_settings_inner, save_cloud_api_key, save_settings,
@@ -78,6 +80,7 @@ pub fn run() {
             cancel_operation,
             analyze_files,
             check_ollama_status,
+            install_ollama_model,
             apply_changes,
             undo_batch,
             get_history,
@@ -99,6 +102,8 @@ pub fn run() {
             search_files,
             index_folder,
             open_indexed_file,
+            remaining_ocr_count,
+            run_remaining_ocr,
             get_system_info
         ])
         .setup(move |app| {

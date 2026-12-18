@@ -501,6 +501,7 @@ pub(crate) fn search_at(
             keyword_score,
             semantic_score,
             matched_by: matched_by.to_string(),
+            from_ocr: false,
         });
     }
 

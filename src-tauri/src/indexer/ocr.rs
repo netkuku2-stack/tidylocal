@@ -7,6 +7,7 @@
 //! table together, and clears the embedding so the next embedding pass picks
 //! up the new text.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{params, Connection};
@@ -68,6 +69,41 @@ pub(crate) fn load_ocr_candidates(
     Ok(candidates)
 }
 
+/// Remaining queue size after one bounded pass. Saturating subtraction keeps
+/// the UI at zero when a file was transcribed by another path in the meantime.
+pub(crate) fn remaining_after(candidate_count: usize, processed: usize) -> usize {
+    candidate_count.saturating_sub(processed)
+}
+
+/// Row ids whose text came from local OCR. Used to render the subtle OCR badge
+/// on search results without guessing from file extension.
+pub(crate) fn ocr_file_ids(db_path: &Path) -> Result<HashSet<i64>, TidyError> {
+    let connection = open_at(db_path)?;
+    let mut statement = connection
+        .prepare("SELECT file_id FROM ocr_files")
+        .map_err(|error| TidyError::other("index", format!("Could not read OCR markers: {error}")))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, i64>(0))
+        .map_err(|error| TidyError::other("index", format!("Could not query OCR markers: {error}")))?;
+    let mut ids = HashSet::new();
+    for row in rows {
+        let id = row.map_err(|error| {
+            TidyError::other("index", format!("Could not read OCR marker: {error}"))
+        })?;
+        ids.insert(id);
+    }
+    Ok(ids)
+}
+
+/// Number of OCR-eligible files still waiting under `root`. The bound matches
+/// the indexer's file cap so a pathological folder cannot exhaust memory.
+pub(crate) fn count_remaining_ocr(db_path: &Path, root: &Path) -> Result<usize, TidyError> {
+    let normalized = super::walk::normalize_index_root(root);
+    let connection = open_at(db_path)?;
+    let candidates = load_ocr_candidates(&connection, &normalized, super::walk::MAX_INDEX_FILES)?;
+    Ok(candidates.len())
+}
+
 /// Stores a transcription in every derived index structure in one transaction.
 pub(crate) fn store_ocr_text(db_path: &Path, id: i64, text: &str) -> Result<(), TidyError> {
     let mut connection = open_at(db_path)?;
@@ -105,6 +141,15 @@ pub(crate) fn store_ocr_text(db_path: &Path, id: i64, text: &str) -> Result<(), 
                 TidyError::other("index", format!("Could not store OCR chunk: {error}"))
             })?;
     }
+    transaction
+        .execute(
+            "INSERT INTO ocr_files (file_id, processed_at) VALUES (?1, ?2)
+             ON CONFLICT(file_id) DO UPDATE SET processed_at = excluded.processed_at",
+            params![id, chrono::Utc::now().to_rfc3339()],
+        )
+        .map_err(|error| {
+            TidyError::other("index", format!("Could not mark OCR source: {error}"))
+        })?;
     transaction.commit().map_err(|error| {
         TidyError::other("index", format!("Could not commit OCR text: {error}"))
     })
@@ -157,6 +202,12 @@ mod tests {
         let candidates_after =
             load_ocr_candidates(&connection, &normalized, MAX_OCR_PER_RUN).unwrap();
         assert!(candidates_after.is_empty(), "transcribed files leave the queue");
+        assert!(
+            ocr_file_ids(&db).unwrap().contains(&candidates[0].id),
+            "OCR provenance must be stored for the result badge"
+        );
+        assert_eq!(remaining_after(25, 20), 5);
+        assert_eq!(remaining_after(3, 20), 0);
         drop(connection);
 
         let response = search_at(&db, "ACME", "all", 10, None, None, None).unwrap();

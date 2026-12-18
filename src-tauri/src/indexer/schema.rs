@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS indexed_files (
   indexed_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_indexed_files_category ON indexed_files(category);
+CREATE TABLE IF NOT EXISTS ocr_files (
+  file_id      INTEGER PRIMARY KEY,
+  processed_at TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
   name, path, category, extracted_text,
   tokenize = 'unicode61 remove_diacritics 2'

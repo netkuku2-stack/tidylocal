@@ -214,9 +214,28 @@ pub struct HistoryRecord {
 #[serde(rename_all = "camelCase")]
 pub struct OllamaSnapshot {
     pub connected: bool,
+    /// All installed tags, unchanged from the original IPC contract.
     pub models: Vec<String>,
     pub latency_ms: Option<u64>,
     pub error: Option<String>,
+    /// Capability buckets derived from the same tag list. Additive fields:
+    /// older frontends simply ignore them.
+    #[serde(default)]
+    pub vision_models: Vec<String>,
+    #[serde(default)]
+    pub embedding_models: Vec<String>,
+    #[serde(default)]
+    pub text_models: Vec<String>,
+}
+
+/// Streaming update emitted while `ollama pull` is running.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPullProgress {
+    pub model: String,
+    pub status: String,
+    pub completed: Option<u64>,
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,8 +301,18 @@ pub struct AppSettingsSnapshot {
     #[serde(default)]
     pub ocr_enabled: bool,
     /// Ollama vision model used by OCR, e.g. `moondream` or `llava`.
+    /// Kept for backward compatibility; `vision_model` takes precedence.
     #[serde(default)]
     pub ocr_model: String,
+    /// Chat/completion model for Rename & Organize.
+    #[serde(default)]
+    pub text_model: String,
+    /// Vision model for local OCR.
+    #[serde(default)]
+    pub vision_model: String,
+    /// Dedicated embedding model for semantic search.
+    #[serde(default)]
+    pub embedding_model: String,
 }
 
 impl Default for AppSettingsSnapshot {
@@ -309,6 +338,9 @@ impl Default for AppSettingsSnapshot {
             cloud_api_key_masked: None,
             ocr_enabled: false,
             ocr_model: String::new(),
+            text_model: "llama3.2".into(),
+            vision_model: String::new(),
+            embedding_model: String::new(),
         }
     }
 }
@@ -319,8 +351,27 @@ impl AppSettingsSnapshot {
         if self.analysis_mode == "cloud" {
             self.cloud_model.clone()
         } else {
-            self.default_model.clone()
+            if self.text_model.trim().is_empty() {
+                self.default_model.clone()
+            } else {
+                self.text_model.clone()
+            }
         }
+    }
+
+    /// Vision slot: the dedicated field wins, then the legacy OCR field.
+    pub fn effective_vision_model(&self) -> String {
+        if self.vision_model.trim().is_empty() {
+            self.ocr_model.clone()
+        } else {
+            self.vision_model.clone()
+        }
+    }
+
+    /// Embedding slot is independent — chat models are never used here.
+    #[cfg(test)]
+    pub fn effective_embedding_model(&self) -> String {
+        self.embedding_model.clone()
     }
 
     pub fn analysis_options(&self) -> AnalysisOptions {
@@ -333,7 +384,7 @@ impl AppSettingsSnapshot {
             custom_rules: self.custom_rules.clone(),
             rename_in_place: self.rename_in_place,
             ocr_enabled: self.ocr_enabled,
-            ocr_model: self.ocr_model.clone(),
+            ocr_model: self.effective_vision_model(),
         }
     }
 }
@@ -387,6 +438,9 @@ pub struct SearchResultItem {
     pub semantic_score: Option<f32>,
     /// keyword | semantic | hybrid
     pub matched_by: String,
+    /// True when this file's text came from local OCR rather than extraction.
+    #[serde(default)]
+    pub from_ocr: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -430,9 +484,53 @@ pub struct IndexReport {
     /// Non-fatal OCR failure; keyword indexing is still complete.
     #[serde(default)]
     pub ocr_error: Option<String>,
+    /// Scanned files still waiting for OCR under `root` after this run.
+    #[serde(default)]
+    pub ocr_remaining: usize,
     /// Files currently indexed under `root`.
     pub total_files: usize,
     /// Files in the whole local index.
     pub total_indexed: i64,
     pub took_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_without_model_slots_still_deserialize() {
+        let mut value = serde_json::to_value(AppSettingsSnapshot::default()).unwrap();
+        if let Some(map) = value.as_object_mut() {
+            map.remove("textModel");
+            map.remove("visionModel");
+            map.remove("embeddingModel");
+        }
+        let restored: AppSettingsSnapshot = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.default_model, "llama3.2");
+        assert!(restored.text_model.is_empty());
+        assert!(restored.vision_model.is_empty());
+        assert!(restored.embedding_model.is_empty());
+        assert_eq!(restored.effective_model(), "llama3.2");
+    }
+
+    #[test]
+    fn explicit_slots_win_and_legacy_ocr_model_remains_a_vision_fallback() {
+        let mut settings = AppSettingsSnapshot {
+            default_model: "llama3.2".into(),
+            text_model: "mistral".into(),
+            ocr_model: "moondream".into(),
+            vision_model: "qwen2.5vl:3b".into(),
+            embedding_model: "nomic-embed-text".into(),
+            ..Default::default()
+        };
+        assert_eq!(settings.effective_model(), "mistral");
+        assert_eq!(settings.effective_vision_model(), "qwen2.5vl:3b");
+        assert_eq!(settings.effective_embedding_model(), "nomic-embed-text");
+
+        settings.vision_model.clear();
+        settings.text_model.clear();
+        assert_eq!(settings.effective_vision_model(), "moondream");
+        assert_eq!(settings.effective_model(), "llama3.2");
+    }
 }

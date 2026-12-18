@@ -23,6 +23,7 @@ mod walk;
 
 pub(crate) use chunk::ensure_chunk_schema;
 pub(crate) use embed::*;
+pub(crate) use ocr::*;
 pub(crate) use run::*;
 pub(crate) use schema::*;
 pub(crate) use search::*;

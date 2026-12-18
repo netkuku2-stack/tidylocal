@@ -54,6 +54,13 @@ pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), TidyError> {
     validate_http_endpoint(endpoint, false)
 }
 
+/// A missing or embedding-only text model is not an error: Rename & Organize
+/// silently keeps the deterministic Rules result instead of surfacing HTTP 501.
+pub(crate) fn can_use_local_text_model(model: &str) -> bool {
+    let model = model.trim();
+    !model.is_empty() && crate::commands::ollama::model_capabilities(model).text
+}
+
 /// Bounded, best-effort OCR of scanned files in the organize dry-run. The scan
 /// phase only extracts embedded text, so images and raster PDFs arrive with an
 /// empty preview; a local vision model fills that preview before Tier 1 rules
@@ -122,6 +129,12 @@ pub async fn analyze_files(
         apply_scan_ocr(&mut files, &options).await;
     }
     let mut suggestions = match options.mode.as_str() {
+        "ollama" if !can_use_local_text_model(&options.model) => {
+            tracing::info!(
+                "No text-capable Ollama model — keeping deterministic Rules suggestions"
+            );
+            rules::analyze(&files, &options.custom_rules)
+        }
         "ollama" => analyze_ollama(&files, &options).await?,
         "cloud" => analyze_cloud(&files, &options).await?,
         _ => rules::analyze(&files, &options.custom_rules),
@@ -801,5 +814,14 @@ mod tests {
         assert!(validate_cloud_endpoint("http://127.0.0.1:8080/v1").is_ok());
         assert!(validate_cloud_endpoint("http://169.254.169.254/latest").is_err());
         assert!(validate_cloud_endpoint("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn local_text_routing_falls_back_for_empty_and_embedding_only_models() {
+        assert!(can_use_local_text_model("llama3.2"));
+        assert!(can_use_local_text_model("qwen2.5vl:3b"));
+        assert!(!can_use_local_text_model(""));
+        assert!(!can_use_local_text_model("   "));
+        assert!(!can_use_local_text_model("nomic-embed-text"));
     }
 }

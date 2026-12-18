@@ -16,10 +16,13 @@ use crate::models::IndexReport;
 
 use super::chunk::split_into_chunks;
 use super::embed::{
-    embed_text, encode_embedding, load_missing_chunk_embeddings, load_missing_embeddings,
-    store_chunk_embedding, store_embedding, PendingEmbedding, MAX_EMBED_PER_RUN,
+    embed_text, encode_embedding, friendly_embedding_error, load_missing_chunk_embeddings,
+    load_missing_embeddings, store_chunk_embedding, store_embedding, PendingEmbedding,
+    MAX_EMBED_PER_RUN,
 };
-use super::ocr::{load_ocr_candidates, store_ocr_text, MAX_OCR_PER_RUN};
+use super::ocr::{
+    count_remaining_ocr, load_ocr_candidates, remaining_after, store_ocr_text, MAX_OCR_PER_RUN,
+};
 use super::prune::{count_indexed_under, prune_missing};
 use super::schema::open_at;
 use super::text::{embedding_input, file_sha256, INDEX_TEXT_LIMIT};
@@ -506,6 +509,7 @@ pub(crate) fn index_directory_sync_inner(
             embedding_error: None,
             ocr_processed: 0,
             ocr_error: None,
+            ocr_remaining: 0,
             total_files,
             total_indexed,
             took_ms: 0,
@@ -569,7 +573,7 @@ pub(crate) async fn index_directory(
                     }
                 }
                 Err(embed_error) => {
-                    error = Some(embed_error.to_string());
+                    error = Some(friendly_embedding_error(&embed_error));
                     break;
                 }
             }
@@ -596,7 +600,7 @@ pub(crate) async fn index_directory(
                                 }
                             }
                             Err(embed_error) => {
-                                error = Some(embed_error.to_string());
+                                error = Some(friendly_embedding_error(&embed_error));
                                 break;
                             }
                         }
@@ -629,6 +633,7 @@ pub(crate) async fn index_directory(
 /// transcribes up to `MAX_OCR_PER_RUN` indexed images / raster PDFs whose text
 /// is still empty, using the local Ollama vision model. OCR never fails the
 /// indexing run: a missing model or offline server is reported in the result.
+#[cfg(test)]
 pub(crate) async fn index_directory_with_ocr(
     db_path: &Path,
     root: &Path,
@@ -636,6 +641,21 @@ pub(crate) async fn index_directory_with_ocr(
     embed: Option<(String, String)>,
     ocr: Option<(String, String)>,
     progress: Option<Box<dyn Fn(usize, usize) + Send + Sync>>,
+) -> Result<IndexReport, TidyError> {
+    index_directory_with_ocr_and_progress(db_path, root, recursive, embed, ocr, progress, None).await
+}
+
+/// Variant that also reports OCR progress (`0 / N` … `N / N`) and accepts a
+/// cancellation check between pages. Already-stored transcriptions stay in
+/// SQLite when the user presses Stop OCR.
+pub(crate) async fn index_directory_with_ocr_and_progress(
+    db_path: &Path,
+    root: &Path,
+    recursive: bool,
+    embed: Option<(String, String)>,
+    ocr: Option<(String, String)>,
+    progress: Option<Box<dyn Fn(usize, usize) + Send + Sync>>,
+    ocr_progress: Option<Box<dyn Fn(usize, usize) + Send + Sync>>,
 ) -> Result<IndexReport, TidyError> {
     let started = Instant::now();
     let mut report = index_directory(db_path, root, recursive, embed, progress).await?;
@@ -657,6 +677,13 @@ pub(crate) async fn index_directory_with_ocr(
     .await
     .map_err(|error| TidyError::other("index", format!("OCR task failed: {error}")))??;
 
+    let total = candidates.len();
+    let emit_ocr_progress = |done: usize| {
+        if let Some(callback) = &ocr_progress {
+            callback(done, total);
+        }
+    };
+    emit_ocr_progress(0);
     let mut processed = 0usize;
     let mut error: Option<String> = None;
     for candidate in candidates {
@@ -672,7 +699,10 @@ pub(crate) async fn index_directory_with_ocr(
         .await
         {
             Ok(Some(value)) => value,
-            Ok(None) => continue,
+            Ok(None) => {
+                emit_ocr_progress(processed);
+                continue;
+            }
             Err(join_error) => {
                 error = Some(format!("OCR thumbnail task failed: {join_error}"));
                 break;
@@ -692,9 +722,18 @@ pub(crate) async fn index_directory_with_ocr(
                 break;
             }
         }
+        emit_ocr_progress(processed);
     }
+    emit_ocr_progress(processed);
     report.ocr_processed = processed;
     report.ocr_error = error;
+    report.ocr_remaining = match count_remaining_ocr(db_path, root) {
+        Ok(count) => count,
+        Err(count_error) => {
+            tracing::warn!(error = %count_error, "Could not count remaining OCR pages");
+            remaining_after(total, processed)
+        }
+    };
     report.took_ms = started.elapsed().as_millis() as u64;
     Ok(report)
 }
