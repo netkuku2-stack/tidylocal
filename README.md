@@ -306,6 +306,22 @@ Plain-text extraction can't read a photographed receipt or a scanned PDF. TidyLo
 
 OCR is off by default, never sends data to a cloud provider, and never blocks an operation: an offline Ollama server, missing model or undecodable page is reported in the index report (`ocrError`) or traced to stderr while the normal keyword workflow continues. Only the first embedded raster image from each of the first three PDF pages is considered, and images are capped before decoding. Benchmark numbers below exclude OCR because they depend on a local model.
 
+Two ignored integration tests let you verify OCR against your own files and local model. From `src-tauri`, after `ollama pull qwen2.5vl:3b`:
+
+```bash
+TIDYLOCAL_OCR_MODEL=qwen2.5vl:3b \
+TIDYLOCAL_OCR_FILES='path/to/scan.jpg;path/to/screenshot.png;path/to/raster.pdf' \
+TIDYLOCAL_OCR_EXPECT='expected phrase' \
+cargo test --lib real_files_transcribe -- --ignored --nocapture
+
+TIDYLOCAL_OCR_MODEL=qwen2.5vl:3b \
+TIDYLOCAL_OCR_FILES='path/to/scan.jpg;path/to/raster.pdf' \
+TIDYLOCAL_OCR_EXPECT='expected phrase' \
+cargo test --lib real_files_become_searchable -- --ignored --nocapture
+```
+
+The first prints each transcription and checks the expected phrase; the second indexes copies of the files, runs the OCR backfill and asserts that the phrase is findable through FTS5. Set `TIDYLOCAL_OCR_THUMBNAILS_ONLY=1` on the first command to check image/PDF decoding without a model. `TIDYLOCAL_OCR_ENDPOINT` overrides the default `http://127.0.0.1:11434`.
+
 ## Performance
 
 Measured on Windows x64 (release profile, local SSD, Ollama offline so results are deterministic). Reproduce the index/search table with `npm run benchmark` — it generates a temporary 5,000-file corpus, indexes it twice and runs 200 keyword searches, then prints the table. No network or local model is needed.

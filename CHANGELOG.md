@@ -23,6 +23,8 @@ Semantic Versioning.
 
 - Windows startup deadlock in upstream WebView2 completion waits (patched local `webview2-com` / `wry` forks).
 - Global shortcut conflicts no longer prevent startup.
+- OCR of JPEG-backed raster PDF pages: DCTDecode streams now use their raw bytes instead of lopdf's decompression backend.
+- Added opt-in real-file OCR and index-backfill integration tests, verified with a local `qwen2.5vl:3b` vision model.
 
 ## [0.2.2] - 2026-12-17
 
