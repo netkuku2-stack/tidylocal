@@ -13,6 +13,7 @@ Semantic Versioning.
 - Reusable rule recipes: four built-ins compiled into the binary, plus user recipes stored as TOML in the app data directory and managed from Settings.
 - Reproducible `npm run benchmark` table, startup tracing, sqlite-vec ANN search, chunked retrieval with reranking, near-duplicate detection and a parallel indexer.
 - Opt-in OCR for scanned images and raster PDFs through a local Ollama vision model. Transcriptions feed organize previews and the Search index, with a bounded per-run backfill and graceful offline fallback.
+- Capability-based three-slot Ollama routing (text, vision, embedding) with zero-config auto-selection, in-app model installation with live progress, and OCR progress / stop / remaining-page controls.
 
 ### Changed
 
@@ -25,6 +26,7 @@ Semantic Versioning.
 - Global shortcut conflicts no longer prevent startup.
 - OCR of JPEG-backed raster PDF pages: DCTDecode streams now use their raw bytes instead of lopdf's decompression backend.
 - Added opt-in real-file OCR and index-backfill integration tests, verified with a local `qwen2.5vl:3b` vision model.
+- Embedding HTTP 501 and missing-model failures now degrade to keyword search with one friendly notice instead of raw transport errors.
 
 ## [0.2.2] - 2026-12-17
 

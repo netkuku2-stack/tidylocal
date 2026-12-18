@@ -306,6 +306,8 @@ Plain-text extraction can't read a photographed receipt or a scanned PDF. TidyLo
 
 OCR is off by default, never sends data to a cloud provider, and never blocks an operation: an offline Ollama server, missing model or undecodable page is reported in the index report (`ocrError`) or traced to stderr while the normal keyword workflow continues. Only the first embedded raster image from each of the first three PDF pages is considered, and images are capped before decoding. Benchmark numbers below exclude OCR because they depend on a local model.
 
+Ollama models are classified into three independent slots — text (`llama3.2`, `qwen2.5vl:3b`), vision (`qwen2.5vl:3b`, `moondream`, `llava`) and embedding (`nomic-embed-text`, `bge`, `mxbai`). Empty slots adopt the first compatible installed model automatically; explicit picks are never overwritten. Rename & Organize falls back to deterministic Rules when no text model is installed, OCR skips silently without a vision model, and semantic search never sends text to a non-embedding model: HTTP 501 becomes a single calm notice with an in-app `ollama pull nomic-embed-text` action. The Search page shows OCR page counts, remaining-page actions, live `OCR X / Y` progress and a Stop OCR control; search-result rows whose text came from OCR carry a subtle badge. The top-bar Ollama pill opens a setup helper with copyable pull commands.
+
 Two ignored integration tests let you verify OCR against your own files and local model. From `src-tauri`, after `ollama pull qwen2.5vl:3b`:
 
 ```bash

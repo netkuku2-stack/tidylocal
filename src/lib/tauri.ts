@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { MOCK_FILES, MOCK_HISTORY } from "@/data/mockData";
@@ -15,6 +15,7 @@ import type {
   FileMeta,
   HistoryRecord,
   IndexReport,
+  ModelPullProgress,
   OllamaSnapshot,
   Recipe,
   RulePackImport,
@@ -542,6 +543,7 @@ function mockSearch(options: SearchOptions): SearchResponse {
         keywordScore: 1,
         semanticScore: null,
         matchedBy: "keyword",
+        fromOcr: false,
       });
     });
   }
@@ -594,6 +596,7 @@ export async function indexFolder(
       embeddingError: null,
       ocrProcessed: 0,
       ocrError: null,
+      ocrRemaining: 0,
       totalFiles: MOCK_FILES.length,
       totalIndexed: MOCK_FILES.length,
       tookMs: Date.now() - started,
@@ -613,4 +616,68 @@ export async function indexFolder(
 export async function openIndexedFile(path: string): Promise<void> {
   if (!isTauri()) return;
   await invoke("open_indexed_file", { path });
+}
+
+/** Installs a model through the user's own Ollama `/api/pull` endpoint. */
+export async function installOllamaModel(
+  endpoint: string,
+  model: string,
+): Promise<string> {
+  if (!isTauri()) return `${model} installed (browser preview)`;
+  return invoke<string>("install_ollama_model", { endpoint, model });
+}
+
+export async function onModelPullProgress(
+  handler: (progress: ModelPullProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<ModelPullProgress>("tidylocal://model-pull-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** Counts indexed scans still waiting for a local vision pass. */
+export async function remainingOcrCount(root: string): Promise<number> {
+  if (!isTauri()) return 0;
+  return invoke<number>("remaining_ocr_count", { root });
+}
+
+/** Runs one additional bounded OCR pass on an already-indexed folder. */
+export async function runRemainingOcr(
+  root: string,
+  ocrModel: string,
+  ollamaEndpoint?: string,
+): Promise<IndexReport> {
+  if (!isTauri()) {
+    return {
+      root,
+      indexed: 0,
+      updated: 0,
+      unchanged: 0,
+      removed: 0,
+      embedded: 0,
+      embeddingError: null,
+      ocrProcessed: 0,
+      ocrError: null,
+      ocrRemaining: 0,
+      totalFiles: MOCK_FILES.length,
+      totalIndexed: MOCK_FILES.length,
+      tookMs: 0,
+    };
+  }
+  return invoke<IndexReport>("run_remaining_ocr", {
+    root,
+    ocrModel,
+    ollamaEndpoint: ollamaEndpoint ?? null,
+  });
+}
+
+export async function onOcrProgress(
+  handler: (event: { completed: number; total: number; stage: string }) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<{ completed: number; total: number; stage: string }>(
+    "tidylocal://ocr-progress",
+    (event) => handler(event.payload),
+  );
 }

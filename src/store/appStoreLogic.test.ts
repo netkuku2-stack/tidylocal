@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "@/data/mockData";
 import type { AppSettings, FileAnalysisItem, Suggestion, UndoResult } from "@/types";
 import {
+  autoFillModelSlots,
+  classifyOllamaModels,
+  effectiveEmbeddingModel,
+  effectiveVisionModel,
   actionableIds,
   addImportedRules,
   addRuleToSettings,
@@ -319,5 +323,59 @@ describe("settings types", () => {
       { ...RULE, id: "import-2" },
     ]);
     expect(settings.customRules.at(-1)?.destination).toBe("Documents/Invoices");
+  });
+});
+
+describe("capability-based model slots", () => {
+  it("classifies zero, one and three installed models", () => {
+    expect(classifyOllamaModels([])).toEqual({
+      models: [],
+      vision: [],
+      embedding: [],
+      text: [],
+    });
+    const one = classifyOllamaModels(["qwen2.5vl:3b"]);
+    expect(one.vision).toEqual(["qwen2.5vl:3b"]);
+    expect(one.text).toEqual(["qwen2.5vl:3b"]);
+    expect(one.embedding).toEqual([]);
+
+    const three = classifyOllamaModels([
+      "llama3.2",
+      "qwen2.5vl:3b",
+      "nomic-embed-text",
+    ]);
+    expect(three.text).toEqual(["llama3.2", "qwen2.5vl:3b"]);
+    expect(three.vision).toEqual(["qwen2.5vl:3b"]);
+    expect(three.embedding).toEqual(["nomic-embed-text"]);
+  });
+
+  it("auto-fills empty slots but preserves explicit selections", () => {
+    const filled = autoFillModelSlots(DEFAULT_SETTINGS, [
+      "llama3.2",
+      "qwen2.5vl:3b",
+      "nomic-embed-text",
+    ]);
+    expect(filled.textModel).toBe("llama3.2");
+    expect(filled.visionModel).toBe("qwen2.5vl:3b");
+    expect(filled.embeddingModel).toBe("nomic-embed-text");
+
+    const explicit = autoFillModelSlots(
+      { ...filled, textModel: "mistral", embeddingModel: "custom-embed" },
+      ["llama3.2", "qwen2.5vl:3b", "nomic-embed-text"],
+    );
+    expect(explicit.textModel).toBe("mistral");
+    expect(explicit.embeddingModel).toBe("custom-embed");
+    expect(effectiveVisionModel({ ...explicit, visionModel: "", ocrModel: "moondream" })).toBe(
+      "moondream",
+    );
+  });
+
+  it("never uses a chat model as the embedding slot", () => {
+    expect(
+      effectiveEmbeddingModel(DEFAULT_SETTINGS, ["llama3.2", "qwen2.5vl:3b"]),
+    ).toBe("");
+    expect(
+      effectiveEmbeddingModel(DEFAULT_SETTINGS, ["llama3.2", "nomic-embed-text"]),
+    ).toBe("nomic-embed-text");
   });
 });

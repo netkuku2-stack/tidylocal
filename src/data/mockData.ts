@@ -236,6 +236,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   renameInPlace: false,
   ocrEnabled: false,
   ocrModel: "",
+  textModel: "llama3.2",
+  visionModel: "",
+  embeddingModel: "",
   customRules: [
     {
       id: "rule-1",

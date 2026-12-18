@@ -3,7 +3,9 @@ import {
   AlertCircle,
   ArrowUpRight,
   CheckCircle2,
+  Copy,
   Database,
+  Download,
   File,
   FileArchive,
   FileCode2,
@@ -13,8 +15,10 @@ import {
   Image as ImageIcon,
   Loader2,
   RefreshCw,
+  ScanText,
   Search,
   Sparkles,
+  Square,
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
@@ -22,12 +26,23 @@ import type { BadgeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import {
+  cancelOperation,
   indexFolder,
+  installOllamaModel,
+  onModelPullProgress,
+  onOcrProgress,
   openIndexedFile,
   pickDirectory,
+  remainingOcrCount,
   revealPath,
+  runRemainingOcr,
   searchFiles,
 } from "@/lib/tauri";
+import {
+  effectiveEmbeddingModel,
+  effectiveVisionModel,
+  classifyOllamaModel,
+} from "@/store/appStoreLogic";
 import { useApp } from "@/store/AppStore";
 import type {
   IndexReport,
@@ -35,6 +50,9 @@ import type {
   SearchResponse,
   SearchResultItem,
 } from "@/types";
+
+const SEMANTIC_NOTICE =
+  "Keyword search active · install nomic-embed-text for semantic search";
 
 const FILTERS: { id: SearchCategoryFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -152,7 +170,15 @@ function HighlightedSnippet({ text }: { text: string }) {
 }
 
 export function SearchPage() {
-  const { searchQuery, setSearchQuery, ollama, settings, isNative } = useApp();
+  const {
+    searchQuery,
+    setSearchQuery,
+    ollama,
+    settings,
+    isNative,
+    refreshOllama,
+    notify,
+  } = useApp();
   const [filter, setFilter] = useState<SearchCategoryFilter>("all");
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -163,20 +189,42 @@ export function SearchPage() {
   const [indexError, setIndexError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [installProgress, setInstallProgress] = useState<string | null>(null);
+  const [ocrProgress, setOcrProgress] = useState<{ completed: number; total: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Prefer a dedicated embedding model installed in Ollama; fall back to the
-  // active model as requested. Failures degrade to keyword search server-side.
+  // Embedding is a dedicated capability slot. Chat/vision tags are never used
+  // here, so a 501 cannot happen merely because Ollama is running.
   const embeddingModel = useMemo(() => {
-    if (!ollama.connected || ollama.availableModels.length === 0) return null;
-    const dedicated = ollama.availableModels.find((model) =>
-      /embed|bge|minilm|nomic/i.test(model),
-    );
-    if (dedicated) return dedicated;
-    return ollama.availableModels.includes(ollama.activeModel)
-      ? ollama.activeModel
-      : (ollama.availableModels[0] ?? null);
-  }, [ollama.availableModels, ollama.activeModel, ollama.connected]);
+    const model = effectiveEmbeddingModel(settings, ollama.availableModels);
+    if (!model || !classifyOllamaModel(model).embedding) return null;
+    return model;
+  }, [settings.embeddingModel, ollama.availableModels]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void onModelPullProgress((progress) => {
+      if (progress.model === "nomic-embed-text" && progress.status) {
+        setInstallProgress(progress.status);
+      }
+    }).then((stop) => {
+      unlisten = stop;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void onOcrProgress((event) => {
+      if (event.stage === "ocr") {
+        setOcrProgress({ completed: event.completed, total: event.total });
+      }
+    }).then((stop) => {
+      unlisten = stop;
+    });
+    return () => unlisten?.();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -230,13 +278,14 @@ export function SearchPage() {
     }
 
     setIndexing(true);
+    setOcrProgress(null);
     try {
       const report = await indexFolder(folder, {
         recursive: true,
         embedModel: embeddingModel,
         ollamaEndpoint: settings.ollamaEndpoint,
         ocrEnabled: settings.ocrEnabled,
-        ocrModel: settings.ocrModel,
+        ocrModel: effectiveVisionModel(settings),
       });
       setIndexReport(report);
       setRefreshKey((key) => key + 1);
@@ -244,8 +293,69 @@ export function SearchPage() {
       setIndexError(messageOf(indexFailure));
     } finally {
       setIndexing(false);
+      setOcrProgress(null);
     }
-  }, [embeddingModel, isNative, settings.ollamaEndpoint, settings.ocrEnabled, settings.ocrModel]);
+  }, [embeddingModel, isNative, settings]);
+
+  const handleInstallEmbedding = useCallback(async () => {
+    setInstalling(true);
+    setInstallProgress("Starting download…");
+    try {
+      await installOllamaModel(settings.ollamaEndpoint, "nomic-embed-text");
+      await refreshOllama();
+      setRefreshKey((key) => key + 1);
+      notify("nomic-embed-text installed — semantic search is ready.");
+    } catch (error) {
+      setInstallProgress(messageOf(error));
+    } finally {
+      setInstalling(false);
+    }
+  }, [settings.ollamaEndpoint, refreshOllama, notify]);
+
+  const handleCopyPull = useCallback(() => {
+    void navigator.clipboard
+      .writeText("ollama pull nomic-embed-text")
+      .then(() => notify("Copied: ollama pull nomic-embed-text", "info"))
+      .catch(() => notify("Clipboard unavailable — run ollama pull nomic-embed-text", "info"));
+  }, [notify]);
+
+  const handleStopOcr = useCallback(async () => {
+    await cancelOperation();
+    setOcrProgress(null);
+    notify("Stopping OCR — completed pages stay in the index.", "info");
+  }, [notify]);
+
+  const handleRunRemainingOcr = useCallback(async () => {
+    if (!indexReport) return;
+    setActionError(null);
+    setOcrProgress(null);
+    setIndexing(true);
+    try {
+      const report = await runRemainingOcr(
+        indexReport.root,
+        effectiveVisionModel(settings),
+        settings.ollamaEndpoint,
+      );
+      setIndexReport(report);
+      setRefreshKey((key) => key + 1);
+    } catch (error) {
+      setActionError(messageOf(error));
+    } finally {
+      setIndexing(false);
+      setOcrProgress(null);
+    }
+  }, [indexReport, settings]);
+
+  useEffect(() => {
+    if (!indexReport || indexReport.ocrRemaining != null) return;
+    void remainingOcrCount(indexReport.root)
+      .then((count) =>
+        setIndexReport((previous) =>
+          previous ? { ...previous, ocrRemaining: count } : previous,
+        ),
+      )
+      .catch(() => undefined);
+  }, [indexReport]);
 
   const handleOpen = useCallback(async (item: SearchResultItem) => {
     setActionError(null);
@@ -266,6 +376,8 @@ export function SearchPage() {
   const totalIndexed = response?.totalIndexed ?? 0;
   const hasQuery = searchQuery.trim().length > 0;
   const semanticReady = ollama.connected && embeddingModel != null;
+  const semanticFallback =
+    !embeddingModel || response?.notice === SEMANTIC_NOTICE || response?.notice?.includes("501");
   const semanticDot = hasQuery
     ? response?.semanticAvailable
       ? "bg-good"
@@ -276,12 +388,10 @@ export function SearchPage() {
   const semanticLabel = hasQuery
     ? response?.semanticAvailable
       ? `Semantic active · ${response.embeddingModel ?? embeddingModel ?? "embeddings"}`
-      : "Keyword search (BM25) only"
+      : SEMANTIC_NOTICE
     : semanticReady
       ? `Semantic ready · ${embeddingModel}`
-      : ollama.connected
-        ? "Keyword search (BM25) · no Ollama models"
-        : "Keyword search (BM25) · Ollama offline";
+      : SEMANTIC_NOTICE;
 
   return (
     <div className="tl-scroll flex-1 overflow-y-auto px-7 py-6">
@@ -355,15 +465,36 @@ export function SearchPage() {
                 })}
               </div>
 
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={indexing}
-                onClick={() => void handleIndexFolder()}
-                icon={<Database size={13} />}
-              >
-                {indexing ? "Indexing folder…" : "Index folder"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {indexing && ocrProgress && (
+                  <span className="text-[11px] font-medium text-brand-2">
+                    OCR {ocrProgress.completed} / {ocrProgress.total}
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={indexing}
+                  onClick={() => void handleIndexFolder()}
+                  icon={<Database size={13} />}
+                >
+                  {indexing
+                    ? ocrProgress
+                      ? "Running OCR…"
+                      : "Indexing folder…"
+                    : "Index folder"}
+                </Button>
+                {indexing && ocrProgress && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void handleStopOcr()}
+                    icon={<Square size={12} />}
+                  >
+                    Stop OCR
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line-soft pt-2.5 text-[10.5px] text-ink-3">
@@ -406,6 +537,9 @@ export function SearchPage() {
                 {indexReport.embedded > 0
                   ? ` · ${indexReport.embedded} embedding${indexReport.embedded === 1 ? "" : "s"}`
                   : ""}
+                {(indexReport.ocrProcessed ?? 0) > 0
+                  ? ` · ${indexReport.ocrProcessed} OCR pages read`
+                  : ""}
               </p>
               {indexReport.embeddingError && (
                 <p className="mt-1 break-words text-[11px] text-warn">
@@ -421,6 +555,25 @@ export function SearchPage() {
             >
               <X size={13} />
             </button>
+          </div>
+        )}
+
+        {indexReport && (indexReport.ocrRemaining ?? 0) > 0 && (
+          <div className="tl-enter flex flex-wrap items-center gap-2.5 rounded-xl border border-warn/25 bg-warn-dim/40 px-3.5 py-2.5 text-[11.5px] text-ink-2">
+            <ScanText size={14} className="shrink-0 text-warn" />
+            <p className="min-w-0 flex-1">
+              {indexReport.ocrRemaining} more page
+              {indexReport.ocrRemaining === 1 ? "" : "s"} queued for OCR
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!effectiveVisionModel(settings).trim() || indexing}
+              onClick={() => void handleRunRemainingOcr()}
+              icon={<ScanText size={12} />}
+            >
+              Run OCR on remaining
+            </Button>
           </div>
         )}
 
@@ -454,7 +607,35 @@ export function SearchPage() {
           </div>
         )}
 
-        {response?.notice && hasQuery && !error && (
+        {semanticFallback && !error && (
+          <div className="tl-enter flex flex-wrap items-center gap-2.5 rounded-xl border border-line bg-surface-2/60 px-3.5 py-2.5 text-[11.5px] text-ink-2">
+            <Sparkles size={14} className="mt-0.5 shrink-0 text-ink-3" />
+            <p className="min-w-0 flex-1 break-words text-[11px] leading-[1.55] text-ink-3">
+              {SEMANTIC_NOTICE}
+              {installProgress ? ` ${installProgress}` : ""}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={installing}
+              disabled={!isNative}
+              onClick={() => void handleInstallEmbedding()}
+              icon={<Download size={12} />}
+            >
+              Install nomic-embed-text
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={handleCopyPull}
+              icon={<Copy size={12} />}
+            >
+              Copy command
+            </Button>
+          </div>
+        )}
+
+        {response?.notice && hasQuery && !semanticFallback && !error && (
           <div className="flex items-start gap-2.5 rounded-xl border border-line bg-surface-2/60 px-3.5 py-2.5 text-[11.5px] text-ink-2">
             <Sparkles size={14} className="mt-0.5 shrink-0 text-ink-3" />
             <p className="min-w-0 flex-1 break-words text-[11px] leading-[1.55] text-ink-3">
@@ -543,6 +724,11 @@ export function SearchPage() {
                           <Badge tone={matchedByTone(item.matchedBy)}>
                             {matchedByLabel(item.matchedBy)}
                           </Badge>
+                          {item.fromOcr && (
+                            <Badge tone="neutral" icon={<ScanText size={11} />} title="Text transcribed by local OCR">
+                              OCR
+                            </Badge>
+                          )}
                         </div>
                         <p className="mt-0.5 truncate font-mono text-[10px] text-ink-3">
                           {folderOf(item.path)}

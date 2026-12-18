@@ -15,6 +15,9 @@ import {
   addImportedRules as addRulesToSettings,
   addRuleToSettings,
   actionableIds,
+  autoFillModelSlots,
+  effectiveTextModel,
+  effectiveVisionModel,
   applyNotice,
   applyOutcomeSummary,
   clearedWorkspace,
@@ -83,6 +86,8 @@ interface AppStoreValue {
   settings: AppSettings;
   settingsReady: boolean;
   updateSettings: (patch: Partial<AppSettings>) => void;
+  /** Persists immediately instead of waiting for the debounced write-back. */
+  updateSettingsNow: (patch: Partial<AppSettings>) => void;
   addRule: (rule: Omit<CustomRule, "id">) => void;
   toggleRule: (id: string) => void;
   removeRule: (id: string) => void;
@@ -280,6 +285,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void refreshOllama();
   }, [refreshHistory, refreshOllama]);
 
+  // Zero-config routing: every empty slot adopts the first installed model
+  // with the right capability. Explicit user choices are never overwritten.
+  useEffect(() => {
+    if (!ollama.connected || ollama.availableModels.length === 0) return;
+    setSettings((previous) => autoFillModelSlots(previous, ollama.availableModels));
+  }, [ollama.connected, ollama.availableModels]);
+
   // New users with a working Ollama install should not be left wondering why
   // the app is still classifying by extension in Rules mode. Promote to Local
   // AI once, unless the user has explicitly chosen an engine already.
@@ -290,9 +302,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (settings.analysisModeExplicit || settings.analysisMode !== "rules") return;
     if (autoPromotedRef.current) return;
     autoPromotedRef.current = true;
-    const model = ollama.availableModels.includes(settings.defaultModel)
+    const textModels = ollama.textModels?.length ? ollama.textModels : ollama.availableModels;
+    const model = textModels.includes(settings.defaultModel)
       ? settings.defaultModel
-      : ollama.availableModels[0];
+      : (textModels[0] ?? ollama.availableModels[0]);
     setOllama((previous) => ({ ...previous, activeModel: model }));
     setSettings((previous) => ({
       ...previous,
@@ -317,6 +330,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((previous) => mergeSettingsPatch(previous, patch));
+  }, []);
+
+  const updateSettingsNow = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((previous) => {
+      const next = mergeSettingsPatch(previous, patch);
+      void saveSettings(next);
+      return next;
+    });
   }, []);
 
   const addRule = useCallback(
@@ -365,7 +386,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const setActiveModel = useCallback((model: string) => {
     setOllama((previous) => ({ ...previous, activeModel: model }));
-    setSettings((previous) => ({ ...previous, defaultModel: model }));
+    setSettings((previous) => ({
+      ...previous,
+      defaultModel: model,
+      textModel: model,
+    }));
   }, []);
 
   const toggleFile = useCallback((id: string) => {
@@ -447,14 +472,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setScanStage(`Analyzing with ${settings.analysisMode} mode`);
       const suggestions = await analyzeFiles(scanned, {
         mode: settings.analysisMode,
-        model: settings.analysisMode === "cloud" ? settings.cloudModel : ollama.activeModel,
+        model:
+          settings.analysisMode === "cloud"
+            ? settings.cloudModel
+            : effectiveTextModel(settings, ollama.activeModel),
         ollamaEndpoint: settings.ollamaEndpoint,
         cloudEndpoint: settings.cloudEndpoint,
         cloudModel: settings.cloudModel,
         customRules: settings.customRules,
         renameInPlace: settings.renameInPlace,
         ocrEnabled: settings.ocrEnabled,
-        ocrModel: settings.ocrModel,
+        ocrModel: effectiveVisionModel(settings),
       });
 
       const items = itemsFromSuggestions(suggestions);
@@ -793,6 +821,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       settings,
       settingsReady,
       updateSettings,
+      updateSettingsNow,
       addRule,
       toggleRule,
       removeRule,
@@ -845,6 +874,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       activePage,
       settings,
       settingsReady,
+      updateSettings,
+      updateSettingsNow,
       applyRulePreset,
       ollama,
       isNative,

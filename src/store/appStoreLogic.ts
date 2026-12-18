@@ -286,9 +286,12 @@ export function ollamaStatusFromSnapshot(
     availableModels: snapshot.connected ? snapshot.models : [],
     activeModel: snapshot.models.includes(previous.activeModel)
       ? previous.activeModel
-      : (snapshot.models[0] ?? previous.activeModel),
+      : (snapshot.textModels?.[0] ?? snapshot.models[0] ?? previous.activeModel),
     latencyMs: snapshot.latencyMs ?? undefined,
     error: snapshot.error ?? undefined,
+    visionModels: snapshot.visionModels ?? [],
+    embeddingModels: snapshot.embeddingModels ?? [],
+    textModels: snapshot.textModels ?? [],
     endpoint,
   };
 }
@@ -346,4 +349,95 @@ export function watchEventsAfter(
   event: WatchEvent,
 ): WatchEvent[] {
   return [event, ...previous].slice(0, 40);
+}
+
+// ---------------------------------------------------------------------------
+// Capability-based model slots. The frontend mirrors the backend classifier
+// so dropdowns, banners and routing all agree without an extra IPC round trip.
+// ---------------------------------------------------------------------------
+
+export interface ModelCapabilities {
+  embedding: boolean;
+  vision: boolean;
+  text: boolean;
+}
+
+const EMBED_TOKENS = [
+  "embed",
+  "nomic-embed",
+  "bge",
+  "mxbai",
+  "snowflake-arctic",
+  "minilm",
+];
+const VISION_TOKENS = ["vl", "vision", "llava", "moondream", "minicpm", "gemma3"];
+
+export function classifyOllamaModel(name: string): ModelCapabilities {
+  const lowered = name.toLowerCase();
+  const embedding = EMBED_TOKENS.some((token) => lowered.includes(token));
+  const vision = VISION_TOKENS.some((token) => lowered.includes(token));
+  const text = !embedding || vision;
+  return { embedding, vision, text };
+}
+
+export interface ClassifiedModels {
+  models: string[];
+  vision: string[];
+  embedding: string[];
+  text: string[];
+}
+
+export function classifyOllamaModels(models: readonly string[]): ClassifiedModels {
+  const catalog: ClassifiedModels = { models: [], vision: [], embedding: [], text: [] };
+  for (const model of models) {
+    const capabilities = classifyOllamaModel(model);
+    catalog.models.push(model);
+    if (capabilities.vision) catalog.vision.push(model);
+    if (capabilities.embedding) catalog.embedding.push(model);
+    if (capabilities.text) catalog.text.push(model);
+  }
+  return catalog;
+}
+
+/** Explicit values win; empty slots take the first compatible installed tag. */
+export function selectModel(preferred: string | undefined, candidates: readonly string[]): string {
+  const chosen = preferred?.trim();
+  if (chosen) return chosen;
+  return candidates.find((name) => name.trim()) ?? "";
+}
+
+export function autoFillModelSlots(
+  settings: AppSettings,
+  installed: readonly string[],
+): AppSettings {
+  const catalog = classifyOllamaModels(installed);
+  const textModel = selectModel(settings.textModel, catalog.text) || settings.defaultModel;
+  const visionModel = selectModel(settings.visionModel || settings.ocrModel, catalog.vision);
+  const embeddingModel = selectModel(settings.embeddingModel, catalog.embedding);
+  if (
+    textModel === (settings.textModel ?? "") &&
+    visionModel === (settings.visionModel ?? "") &&
+    embeddingModel === (settings.embeddingModel ?? "")
+  ) {
+    return settings;
+  }
+  return { ...settings, textModel, visionModel, embeddingModel };
+}
+
+export function effectiveVisionModel(settings: AppSettings): string {
+  return settings.visionModel?.trim() ? settings.visionModel : settings.ocrModel;
+}
+
+export function effectiveTextModel(settings: AppSettings, activeModel?: string): string {
+  if (settings.textModel?.trim()) return settings.textModel;
+  return activeModel?.trim() || settings.defaultModel;
+}
+
+export function effectiveEmbeddingModel(
+  settings: AppSettings,
+  installed: readonly string[],
+): string {
+  const explicit = settings.embeddingModel?.trim();
+  if (explicit) return explicit;
+  return classifyOllamaModels(installed).embedding[0] ?? "";
 }

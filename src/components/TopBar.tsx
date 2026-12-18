@@ -3,7 +3,11 @@ import {
   Check,
   ChevronDown,
   Cloud,
+  Copy,
   Cpu,
+  Database,
+  ExternalLink,
+  ScanText,
   Search,
   ShieldCheck,
   Wifi,
@@ -43,20 +47,30 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
     isNative,
     settings,
     updateSettings,
+    notify,
   } = useApp();
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [helperOpen, setHelperOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const helperRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!modelMenuOpen) return;
+    if (!modelMenuOpen && !helperOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setModelMenuOpen(false);
-      }
+      const target = event.target as Node;
+      if (menuRef.current && !menuRef.current.contains(target)) setModelMenuOpen(false);
+      if (helperRef.current && !helperRef.current.contains(target)) setHelperOpen(false);
     };
     document.addEventListener("mousedown", handlePointerDown);
     return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [modelMenuOpen]);
+  }, [modelMenuOpen, helperOpen]);
+
+  const copyPull = (model: string) => {
+    void navigator.clipboard
+      .writeText(`ollama pull ${model}`)
+      .then(() => notify(`Copied: ollama pull ${model}`, "info"))
+      .catch(() => notify(`Clipboard unavailable — run ollama pull ${model}`, "info"));
+  };
 
   const meta = PAGE_META[activePage];
   const ollamaUsable = ollama.connected && ollama.availableModels.length > 0;
@@ -134,48 +148,118 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={() => void refreshOllama()}
-          title={
-            ollama.error ??
-            (ollama.connected && !ollamaUsable
-              ? "Ollama is reachable but no models are installed. Pull one with `ollama pull llama3.2`."
-              : "Click to re-check the Ollama connection")
-          }
-          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition-colors ${
-            ollamaUsable
-              ? "border-good/20 bg-good-dim/60 hover:bg-good-dim"
-              : ollama.connected
-                ? "border-warn/20 bg-warn-dim/60 hover:bg-warn-dim"
-                : "border-bad/20 bg-bad-dim/60 hover:bg-bad-dim"
-          }`}
-        >
-          {ollama.connected ? (
-            <Wifi size={13} className={ollamaUsable ? "text-good" : "text-warn"} />
-          ) : (
-            <WifiOff size={13} className="text-bad" />
-          )}
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              ollamaUsable ? "bg-good tl-breathe" : ollama.connected ? "bg-warn" : "bg-bad"
-            }`}
-          />
-          <span
-            className={`text-[12px] font-medium ${
-              ollamaUsable ? "text-good" : ollama.connected ? "text-warn" : "text-bad"
+        <div className="relative" ref={helperRef}>
+          <button
+            type="button"
+            onClick={() => setHelperOpen((open) => !open)}
+            aria-expanded={helperOpen}
+            aria-haspopup="dialog"
+            title="Open Ollama setup helper"
+            className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition-colors ${
+              ollamaUsable
+                ? "border-good/20 bg-good-dim/60 hover:bg-good-dim"
+                : ollama.connected
+                  ? "border-warn/20 bg-warn-dim/60 hover:bg-warn-dim"
+                  : "border-bad/20 bg-bad-dim/60 hover:bg-bad-dim"
             }`}
           >
-            {ollama.connected
-              ? ollama.availableModels.length === 0
-                ? "Ollama · no models"
-                : "Ollama Connected"
-              : "Ollama Offline"}
-          </span>
-          {ollamaUsable && ollama.latencyMs != null && (
-            <span className="text-[10px] text-good/70">{ollama.latencyMs}ms</span>
+            {ollama.connected ? (
+              <Wifi size={13} className={ollamaUsable ? "text-good" : "text-warn"} />
+            ) : (
+              <WifiOff size={13} className="text-bad" />
+            )}
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                ollamaUsable ? "bg-good tl-breathe" : ollama.connected ? "bg-warn" : "bg-bad"
+              }`}
+            />
+            <span
+              className={`text-[12px] font-medium ${
+                ollamaUsable ? "text-good" : ollama.connected ? "text-warn" : "text-bad"
+              }`}
+            >
+              {ollama.connected
+                ? ollama.availableModels.length === 0
+                  ? "Ollama · no models"
+                  : "Ollama Connected"
+                : "Ollama Offline"}
+            </span>
+            {ollamaUsable && ollama.latencyMs != null && (
+              <span className="text-[10px] text-good/70">{ollama.latencyMs}ms</span>
+            )}
+          </button>
+
+          {helperOpen && (
+            <div
+              role="dialog"
+              aria-label="Ollama setup helper"
+              className="tl-pop absolute right-0 top-11 z-40 w-[320px] rounded-xl border border-line bg-surface-2 p-3 shadow-[0_20px_50px_-14px_rgba(0,0,0,0.85)]"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="text-[12px] font-semibold text-ink">Ollama setup</p>
+                <button
+                  type="button"
+                  onClick={() => void refreshOllama()}
+                  className="text-[10.5px] text-brand-2 hover:underline"
+                >
+                  Recheck
+                </button>
+              </div>
+              <p className="mt-1.5 rounded-lg border border-line bg-surface-3/50 px-2.5 py-2 text-[10.5px] leading-[1.55] text-ink-3">
+                <Zap size={11} className="mr-1 inline text-good" />
+                Rules mode works completely offline — no model, no Ollama, no account.
+              </p>
+              <div className="mt-2.5 space-y-1.5 text-[11px] text-ink-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5">
+                    <ScanText size={12} className="text-ink-3" /> Vision (OCR)
+                  </span>
+                  <span className={ollama.visionModels?.length ? "text-good" : "text-ink-3"}>
+                    {ollama.visionModels?.length
+                      ? ollama.visionModels[0]
+                      : "not installed"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5">
+                    <Database size={12} className="text-ink-3" /> Embedding (semantic)
+                  </span>
+                  <span className={ollama.embeddingModels?.length ? "text-good" : "text-ink-3"}>
+                    {ollama.embeddingModels?.length
+                      ? ollama.embeddingModels[0]
+                      : "not installed"}
+                  </span>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => copyPull("qwen2.5vl:3b")}
+                  className="flex items-center justify-between rounded-lg border border-line bg-surface-3/40 px-2.5 py-2 text-left font-mono text-[10.5px] text-ink-2 hover:bg-surface-3"
+                >
+                  ollama pull qwen2.5vl:3b <Copy size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyPull("nomic-embed-text")}
+                  className="flex items-center justify-between rounded-lg border border-line bg-surface-3/40 px-2.5 py-2 text-left font-mono text-[10.5px] text-ink-2 hover:bg-surface-3"
+                >
+                  ollama pull nomic-embed-text <Copy size={12} />
+                </button>
+              </div>
+              {!ollama.connected && (
+                <a
+                  href="https://ollama.com/download"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2.5 flex items-center gap-1.5 text-[10.5px] text-brand-2 hover:underline"
+                >
+                  Install Ollama <ExternalLink size={11} />
+                </a>
+              )}
+            </div>
           )}
-        </button>
+        </div>
 
         <div className="h-5 w-px bg-line" />
 

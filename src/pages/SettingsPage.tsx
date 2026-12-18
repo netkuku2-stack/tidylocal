@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -26,8 +26,68 @@ import { Button } from "@/components/ui/Button";
 import { Toggle } from "@/components/ui/Toggle";
 import { parseRulePackText } from "@/lib/rulePack";
 import { exportRulePack, getDatabasePath, importRulePack } from "@/lib/tauri";
+import { classifyOllamaModels, effectiveVisionModel } from "@/store/appStoreLogic";
 import { useApp } from "@/store/AppStore";
 import type { AnalysisMode } from "@/types";
+
+const CUSTOM_MODEL = "__custom__";
+
+function ModelSlotSelect({
+  label,
+  hint,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  value: string;
+  options: string[];
+  onChange: (model: string) => void;
+}) {
+  const isCustom = value.trim() !== "" && !options.includes(value);
+  const [custom, setCustom] = useState(isCustom ? value : "");
+  const selected = isCustom ? CUSTOM_MODEL : value;
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-[11px] font-medium text-ink-2">{label}</span>
+      <select
+        value={selected}
+        onChange={(event) => {
+          const next = event.target.value;
+          if (next === CUSTOM_MODEL) {
+            onChange(custom.trim());
+          } else {
+            setCustom("");
+            onChange(next);
+          }
+        }}
+        className="tl-control h-10 w-full px-2.5 text-[12px] text-ink outline-none"
+      >
+        <option value="">Automatic (first compatible installed model)</option>
+        {options.map((model) => (
+          <option key={model} value={model}>
+            {model}
+          </option>
+        ))}
+        <option value={CUSTOM_MODEL}>Custom model tag…</option>
+      </select>
+      {selected === CUSTOM_MODEL && (
+        <input
+          value={custom}
+          onChange={(event) => {
+            setCustom(event.target.value);
+            onChange(event.target.value.trim());
+          }}
+          spellCheck={false}
+          placeholder="your-model:tag"
+          className="tl-control mt-2 h-9 w-full px-3 font-mono text-[12px] text-ink outline-none placeholder:text-ink-3"
+        />
+      )}
+      <span className="mt-1.5 block text-[10.5px] leading-[1.5] text-ink-3">{hint}</span>
+    </label>
+  );
+}
 
 const MODEL_DESCRIPTIONS: Record<string, string> = {
   "llama3.2": "Best overall reasoning for file context",
@@ -51,6 +111,7 @@ export function SettingsPage() {
   const {
     settings,
     updateSettings,
+    updateSettingsNow,
     addRule,
     toggleRule,
     removeRule,
@@ -74,6 +135,12 @@ export function SettingsPage() {
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const browserFileRef = useRef<HTMLInputElement>(null);
+
+  const catalog = useMemo(
+    () => classifyOllamaModels(ollama.availableModels),
+    [ollama.availableModels],
+  );
+  const visionModel = effectiveVisionModel(settings);
 
   useEffect(() => {
     void getDatabasePath().then(setDatabasePath);
@@ -260,28 +327,34 @@ export function SettingsPage() {
             </div>
             <Toggle
               checked={settings.ocrEnabled}
-              onChange={(next) => updateSettings({ ocrEnabled: next })}
+              onChange={(next) => {
+                const selected = next && !visionModel.trim() ? (catalog.vision[0] ?? "") : visionModel;
+                updateSettingsNow({
+                  ocrEnabled: next,
+                  visionModel: selected,
+                  ocrModel: selected,
+                });
+              }}
               label="Toggle local OCR"
             />
           </div>
 
           {settings.ocrEnabled && (
-            <label className="mt-2 block">
-              <span className="mb-1.5 block text-[11px] font-medium text-ink-2">
-                Vision model
-              </span>
-              <input
-                value={settings.ocrModel}
-                onChange={(event) => updateSettings({ ocrModel: event.target.value })}
-                spellCheck={false}
-                className="tl-control h-10 w-full px-3 font-mono text-[12px] text-ink outline-none placeholder:text-ink-3"
-                placeholder="moondream, llava, ..."
+            <div className="mt-2">
+              <ModelSlotSelect
+                label="Vision model"
+                hint="Used when scanning and indexing the Search workspace. Up to 20 pages per run;
+                  offline models never block the rest of the index."
+                value={visionModel}
+                options={catalog.vision}
+                onChange={(model) =>
+                  updateSettings({ visionModel: model, ocrModel: model })
+                }
               />
-              <span className="mt-1.5 block text-[10.5px] leading-[1.5] text-ink-3">
-                Used when scanning and indexing the Search workspace. Up to 20 pages per run;
-                offline models never block the rest of the index.
-              </span>
-            </label>
+              <p className="mt-2 text-[10.5px] leading-[1.5] text-ink-3">
+                Recommended: 8GB+ RAM; on CPU-only laptops OCR runs slower — use Stop OCR anytime.
+              </p>
+            </div>
           )}
         </section>
 
@@ -399,43 +472,41 @@ export function SettingsPage() {
               <Cpu size={17} />
             </div>
             <div>
-              <h2 className="text-[14px] font-semibold text-ink">Default model</h2>
+              <h2 className="text-[14px] font-semibold text-ink">Model routing</h2>
               <p className="mt-0.5 text-[11px] text-ink-3">
-                Used when analysis mode is Local AI. Detected from your Ollama install.
+                Three independent slots, detected from Ollama. Empty slots choose automatically.
               </p>
             </div>
           </div>
 
-          <div className="grid gap-2.5 sm:grid-cols-3">
-            {ollama.availableModels.map((model) => {
-              const active = settings.defaultModel === model;
-              return (
-                <button
-                  key={model}
-                  type="button"
-                  onClick={() => setActiveModel(model)}
-                  className={`rounded-xl border p-3.5 text-left transition-all duration-200 ${
-                    active
-                      ? "border-brand/50 bg-brand-dim/60"
-                      : "border-line bg-surface-2 hover:border-[#3b4154] hover:bg-surface-3"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[12px] font-medium text-ink">
-                      {model}
-                    </span>
-                    {active && (
-                      <span className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-brand text-white">
-                        <Check size={10} strokeWidth={3} />
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1.5 text-[10.5px] leading-[1.5] text-ink-3">
-                    {MODEL_DESCRIPTIONS[model] ?? "Installed Ollama model"}
-                  </p>
-                </button>
-              );
-            })}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <ModelSlotSelect
+              label="Text — Rename & Organize"
+              hint={
+                MODEL_DESCRIPTIONS[settings.textModel ?? settings.defaultModel] ??
+                "Chat/completion model. Rules mode still works with no model installed."
+              }
+              value={settings.textModel ?? settings.defaultModel}
+              options={catalog.text}
+              onChange={(model) => {
+                if (model.trim()) setActiveModel(model);
+                else updateSettings({ textModel: "" });
+              }}
+            />
+            <ModelSlotSelect
+              label="Vision — local OCR"
+              hint="Used only for scanned images and PDFs. Embedding-only models are hidden."
+              value={visionModel}
+              options={catalog.vision}
+              onChange={(model) => updateSettings({ visionModel: model, ocrModel: model })}
+            />
+            <ModelSlotSelect
+              label="Embedding — semantic search"
+              hint="Dedicated embedding models only. Chat models are never used here."
+              value={settings.embeddingModel ?? ""}
+              options={catalog.embedding}
+              onChange={(model) => updateSettings({ embeddingModel: model })}
+            />
           </div>
         </section>
 

@@ -200,6 +200,10 @@ export interface OllamaStatus {
   endpoint: string;
   latencyMs?: number;
   error?: string;
+  /** Capability buckets from the backend snapshot. */
+  visionModels?: string[];
+  embeddingModels?: string[];
+  textModels?: string[];
 }
 
 export interface OllamaSnapshot {
@@ -207,6 +211,17 @@ export interface OllamaSnapshot {
   models: string[];
   latencyMs?: number | null;
   error?: string | null;
+  /** Capability buckets derived from the same installed tag list. */
+  visionModels?: string[];
+  embeddingModels?: string[];
+  textModels?: string[];
+}
+
+export interface ModelPullProgress {
+  model: string;
+  status: string;
+  completed?: number | null;
+  total?: number | null;
 }
 
 export interface ScanProgressEvent {
@@ -293,8 +308,14 @@ export interface AppSettings {
   renameInPlace: boolean;
   /** Opt-in OCR of scanned images/PDFs via a local Ollama vision model. */
   ocrEnabled: boolean;
-  /** Vision model used for OCR (e.g. moondream, llava). */
+  /** Legacy vision field, still honoured when visionModel is empty. */
   ocrModel: string;
+  /** Chat/completion slot for Rename & Organize. */
+  textModel?: string;
+  /** Vision slot for local OCR. */
+  visionModel?: string;
+  /** Dedicated embedding slot for semantic search. */
+  embeddingModel?: string;
 }
 
 /** Live watcher event emitted from Rust on `tidylocal://watch-event`. */
@@ -350,6 +371,8 @@ export interface SearchResultItem {
   keywordScore: number | null;
   semanticScore: number | null;
   matchedBy: "keyword" | "semantic" | "hybrid";
+  /** True when the file's text was produced by local OCR. */
+  fromOcr?: boolean;
 }
 
 export interface SearchResponse {
@@ -385,6 +408,8 @@ export interface IndexReport {
   /** Pages transcribed by the optional local OCR backfill this run. */
   ocrProcessed?: number;
   ocrError?: string | null;
+  /** Scanned files still queued for OCR under this index root. */
+  ocrRemaining?: number;
   totalFiles: number;
   totalIndexed: number;
   tookMs: number;
