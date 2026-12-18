@@ -169,6 +169,66 @@ mod tests {
         let _ = fs::remove_file(format!("{}-shm", db.display()));
     }
 
+    /// Manual end-to-end check: indexes real scanned files, runs OCR backfill
+    /// against a local vision model and searches for a known phrase.
+    /// Requires `TIDYLOCAL_OCR_MODEL`, `TIDYLOCAL_OCR_FILES` (`;`-separated)
+    /// and `TIDYLOCAL_OCR_EXPECT`.
+    #[test]
+    #[ignore = "needs a local vision model and real files"]
+    fn real_files_become_searchable_after_ocr_backfill() {
+        let model = std::env::var("TIDYLOCAL_OCR_MODEL").expect("set TIDYLOCAL_OCR_MODEL");
+        let endpoint = std::env::var("TIDYLOCAL_OCR_ENDPOINT")
+            .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
+        let phrase = std::env::var("TIDYLOCAL_OCR_EXPECT").expect("set TIDYLOCAL_OCR_EXPECT");
+        let files = std::env::var("TIDYLOCAL_OCR_FILES").expect("set TIDYLOCAL_OCR_FILES");
+        let root = temp_path("real-root");
+        let db = temp_path("real-db");
+        fs::create_dir_all(&root).unwrap();
+        let mut count = 0usize;
+        for (index, file) in files
+            .split(';')
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .enumerate()
+        {
+            let source = std::path::Path::new(file);
+            let extension = source
+                .extension()
+                .and_then(|value| value.to_str())
+                .expect("real files need an extension");
+            assert!(
+                crate::ocr::ocr_supported(extension),
+                "{file} is not an OCR container"
+            );
+            fs::copy(source, root.join(format!("scan-{index}.{extension}"))).unwrap();
+            count += 1;
+        }
+        assert!(count > 0, "no real files were copied");
+
+        let report = tauri::async_runtime::block_on(super::super::index_directory_with_ocr(
+            &db,
+            &root,
+            false,
+            None,
+            Some((endpoint, model)),
+            None,
+        ))
+        .unwrap();
+        println!("Index report: {report:?}");
+        assert_eq!(report.indexed, count);
+        assert_eq!(report.ocr_processed, count);
+        assert!(report.ocr_error.is_none());
+
+        let response = search_at(&db, &phrase, "all", 10, None, None, None).unwrap();
+        println!("Search {phrase:?}: {:?}", response.results);
+        assert!(!response.results.is_empty(), "OCR text was not searchable");
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_file(&db);
+        let _ = fs::remove_file(format!("{}-wal", db.display()));
+        let _ = fs::remove_file(format!("{}-shm", db.display()));
+    }
+
     #[test]
     fn ocr_backfill_never_fails_indexing_when_vision_is_offline() {
         let root = temp_path("offline-root");

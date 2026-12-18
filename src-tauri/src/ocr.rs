@@ -97,8 +97,10 @@ fn raster_from_stream(stream: &Stream) -> Option<image::DynamicImage> {
     let filters = stream.filters().ok()?;
     let codec = filters.first().copied().unwrap_or(b"");
     let bytes = if codec == b"DCTDecode" {
-        // The stream already contains a complete JPEG file.
-        stream.get_plain_content().ok()?
+        // A DCTDecode stream is already a complete JPEG file. `content` holds
+        // those bytes verbatim; `get_plain_content()` would try lopdf's
+        // optional decompression backend and fail in builds without it.
+        stream.content.clone()
     } else if codec == b"FlateDecode" {
         stream.decompressed_content().ok()?
     } else {
@@ -435,6 +437,64 @@ mod tests {
                 let _ = handle.join();
             }
         }
+    }
+
+    /// Manual smoke test against real files and a real local vision model.
+    ///
+    /// `TIDYLOCAL_OCR_FILES` is a `;`-separated list of paths,
+    /// `TIDYLOCAL_OCR_MODEL` names a model already pulled into Ollama, and
+    /// `TIDYLOCAL_OCR_EXPECT` is an optional phrase every transcription must
+    /// contain. Run with:
+    /// `cargo test --lib real_files_transcribe -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a local vision model and real files"]
+    fn real_files_transcribe_with_local_vision_model() {
+        let thumbnails_only = std::env::var_os("TIDYLOCAL_OCR_THUMBNAILS_ONLY").is_some();
+        let model = if thumbnails_only {
+            String::new()
+        } else {
+            std::env::var("TIDYLOCAL_OCR_MODEL").expect("set TIDYLOCAL_OCR_MODEL")
+        };
+        let files = std::env::var("TIDYLOCAL_OCR_FILES").expect("set TIDYLOCAL_OCR_FILES");
+        let endpoint = std::env::var("TIDYLOCAL_OCR_ENDPOINT")
+            .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
+        let expected = std::env::var("TIDYLOCAL_OCR_EXPECT").unwrap_or_default();
+        let mut transcribed = 0usize;
+        for file in files.split(';').map(str::trim).filter(|path| !path.is_empty()) {
+            let path = Path::new(file);
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            assert!(
+                ocr_supported(extension),
+                "{file} has an unsupported extension"
+            );
+            let thumbnail = thumbnail_for_ocr(path, extension, None)
+                .unwrap_or_else(|| panic!("no raster thumbnail could be extracted from {file}"));
+            if thumbnails_only {
+                println!("Thumbnail {file}: {} base64 chars", thumbnail.len());
+                transcribed += 1;
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let text = tauri::async_runtime::block_on(ocr_text(&endpoint, &model, &thumbnail))
+                .unwrap_or_else(|error| panic!("OCR failed for {file}: {error}"));
+            println!(
+                "OCR {file}: {} chars in {:?}\n{text}\n---",
+                text.chars().count(),
+                started.elapsed()
+            );
+            assert!(!text.is_empty(), "{file} produced no transcription");
+            if !expected.trim().is_empty() {
+                assert!(
+                    text.to_ascii_lowercase().contains(&expected.to_ascii_lowercase()),
+                    "{file} transcription does not contain {expected:?}"
+                );
+            }
+            transcribed += 1;
+        }
+        assert!(transcribed > 0, "no real files were transcribed");
     }
 
     #[test]
